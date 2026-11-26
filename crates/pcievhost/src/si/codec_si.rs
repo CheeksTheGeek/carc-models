@@ -172,6 +172,10 @@ pub struct SiNodeState {
     pub chan: SiChan,
     /// C `Eq[node][lane]` (si_eq.c).
     pub eq: SiEqBank,
+    /// C `g_mstate[node][lane]` (si_margin.c, group A5).
+    pub margin: super::margin::MarginNodeState,
+    /// C `SiP4[node][lane]` and `SiP4Node[node]` (si_pam4.c, group A5).
+    pub pam4: super::pam4::Pam4NodeState,
 }
 
 impl SiNodeState {
@@ -184,6 +188,8 @@ impl SiNodeState {
             inited: false,
             chan: SiChan::default(),
             eq: std::array::from_fn(|_| SiEqLane::default()),
+            margin: Default::default(),
+            pam4: Default::default(),
         }
     }
 }

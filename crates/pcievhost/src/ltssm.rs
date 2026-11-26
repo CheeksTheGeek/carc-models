@@ -829,8 +829,9 @@ impl Engine {
     /// (Table 4-27 p.421), so lane-number convergence is unaffected; then observe whatever the partner last put on the wire.
     pub(crate) async fn ltssm_mod_ts_step(&mut self, want_ts2: i32) {
         // C-BUG: the C `ModTs_t ts` is uninitialised and the builders leave `rate_id`/`train_ctl` unset, so Symbols 4 and 5
-        // of a Modified TS carry stack garbage in C. Here they are 0 (then encoded with the reserved bits cleared and the
-        // 11b marker set).
+        // of a Modified TS carry stack garbage in C, and SendTsInternal puts them (and the parity Symbol 15) on the wire
+        // verbatim. Here they are 0 (then encoded with the reserved bits cleared and the 11b marker set): a known lane-trace
+        // divergence for CONFIG_MOD_TS_ALT_PROTO scenarios until the oracle's garbage is characterised.
         let mut ts = ModTs::default();
         let mut rxts = ModTs::default();
         let mut sym = [0i32; TS_LENGTH];

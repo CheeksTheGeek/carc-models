@@ -66,7 +66,18 @@ impl Port {
     pub fn params(&self) -> Params {
         self.shared.borrow().bus.params
     }
+
+    /// `VWrite(PVH_FATAL|PVH_STOP|PVH_FINISH, 0, 0, node)`: the simulation ends at this edge. In C the thread blocks in that
+    /// exchange for good; here the program unwinds to [`Runner::clock`], which reports the control on the pins and never polls
+    /// the program again. Synchronous, so error paths do not make their functions `async`.
+    pub fn stop(&self, addr: u32) -> ! {
+        self.shared.borrow_mut().bus.access(addr, 0, true);
+        std::panic::resume_unwind(Box::new(StopSignal));
+    }
 }
+
+/// The unwind payload of [`Port::stop`].
+pub struct StopSignal;
 
 /// One clock edge of waiting: `Pending` once, `Ready` when polled again (at the next edge).
 #[derive(Default)]
@@ -124,8 +135,13 @@ impl Runner {
         if let Some(p) = self.program.as_mut() {
             let waker = noop_waker();
             let mut cx = Context::from_waker(&waker);
-            if p.as_mut().poll(&mut cx).is_ready() {
-                self.program = None;
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.as_mut().poll(&mut cx)));
+            match polled {
+                Ok(Poll::Pending) => {}
+                Ok(Poll::Ready(())) => self.program = None,
+                // `Port::stop`: the program ended the simulation at this edge
+                Err(e) if e.is::<StopSignal>() => self.program = None,
+                Err(e) => std::panic::resume_unwind(e),
             }
         }
         self.shared.borrow_mut().bus.end_clock()
@@ -195,5 +211,17 @@ mod tests {
         }
         // edge 0: program registers the handler; edge 2: reset rises, handler (value 4) runs before the program resumes
         assert_eq!(*log.borrow(), vec![0, 0, 4, 4]);
+    }
+
+    #[test]
+    fn a_fatal_stop_ends_the_program_at_its_edge() {
+        let mut r = Runner::new(Params::default(), |port| async move {
+            port.vwrite(addr::LINK_STATE, 0, false).await;
+            port.stop(addr::PVH_FATAL);
+        });
+        assert_eq!(r.clock(PinsIn::default()).control, crate::bus::Control::Run);
+        assert_eq!(r.clock(PinsIn::default()).control, crate::bus::Control::Fatal);
+        assert!(r.finished());
+        assert_eq!(r.clock(PinsIn::default()).control, crate::bus::Control::Run);
     }
 }

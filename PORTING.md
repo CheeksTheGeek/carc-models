@@ -72,7 +72,27 @@ Compiling is not done. A test you weakened to make it pass is not done.
 | E2 | `ltssm` | ltssm.c | (fields of `Engine`) |
 | E3 | `displink`, `mem` | displink.c, mem.c | (fields of `Engine`) |
 
-The engine (E groups) is `impl Engine` blocks spread over `utils.rs`, `pcie.rs`, `ltssm.rs`, `displink.rs`, `mem.rs`. A function
-that can reach a tick exchange (`VWrite`/`VRead` with `delta == 0`, i.e. the lane loops and `PVH_FATAL`) is `async` and
-awaits `exec::Port::vwrite`; a delta exchange uses `exec::Port::access_now`. Receive processing and user callbacks are
-synchronous.
+The engine (E groups) is `impl Engine` blocks spread over `utils.rs`, `pcie.rs`, `ltssm.rs`, `displink.rs`, `mem.rs`.
+
+## 6. Engine rules (E groups)
+
+* **async set.** Exactly the functions `python3 tools/async_set.py` lists are `async fn` (it walks the call graph from the
+  lane-output loops of `SendPacket`, `SendOs`, `SendTsInternal`), minus the receive path below. Every other function is
+  synchronous. A lane exchange is `self.port.vwrite(LINKADDR0 + lane, code, lane != width - 1).await`.
+* **Delta exchanges** (`VWrite`/`VRead` with a non-zero `delta` literal: `LINK_STATE`, `GEN2_CLK`, `CLK_COUNT`, ...) are
+  `self.port.access_now(addr, data, we)`, synchronous.
+* **Stops.** `VWrite(PVH_FATAL|PVH_STOP|PVH_FINISH, 0, 0, node)` is `self.port.stop(addr)` (synchronous, never returns), so
+  error paths and `CheckContDisp` do not make their callers `async`.
+* **The receive path is synchronous.** `ExtractPhyInput` and everything it calls (`ProcessInput`, `ProcessOS`,
+  `UpdateConsumedFC`, `PcieSendErrMsg`, `CheckDelayQueue`, `CheckSkips`, ...) run inside `SendPacket`/`SendOs`/`SendTs`, which
+  set `draining_queue`, so every send they make is a queue-only enqueue. Port those sends as calls to synchronous
+  enqueue-only helpers (e.g. `send_fc_queued`, `message_queued`), and `assert!(self.draining_queue, "...")` where C passes
+  `draining_queue` as the `queue` argument: if C could ever reach `SendPacket` there, the port panics rather than diverging.
+* **`VPrint` is `printf`** (`crate::vprint!`); `DebugVPrint` compiles to nothing in the oracle build: drop it.
+* **Packets.** `malloc` of an `sPkt_t` + data is `self.pkts.alloc(Pkt { .. })`; `DISCARD_PACKET`/`CheckFree` is
+  `self.pkts.take(id)`; `&this->AckHolder` is `ACK_HOLDER` (its data is the slab slot's own `data`).
+* **User callbacks** (`vuser_cb`, `vuser_os_cb`, `vuser_flit_cb`): take the `Option` out of the field, call it, put it back if
+  the field is still empty. A received packet given to `vuser_cb` is moved out of the slab (`take`) and passed by value.
+* **Holding `&mut self` across `.await`** is fine: the engine is owned by its node's program future.
+* **Process-global C state used by the engine:** the display format strings (`fmtupstr`, ... in displink.c, set once by
+  `ConfigDispFormat`) become fields of `Engine` initialised identically in each node; `si_margin.c`'s globals per section 3.

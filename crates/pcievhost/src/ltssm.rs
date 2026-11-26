@@ -832,7 +832,11 @@ impl Engine {
         // of a Modified TS carry stack garbage in C, and SendTsInternal puts them (and the parity Symbol 15) on the wire
         // verbatim. Here they are 0 (then encoded with the reserved bits cleared and the 11b marker set): a known lane-trace
         // divergence for CONFIG_MOD_TS_ALT_PROTO scenarios until the oracle's garbage is characterised.
+        // Characterised (usercodeModTs, PVH_DBG print of the C `ts` before ModTsEncode): in the oracle build `train_ctl` is 0
+        // on both nodes and `rate_id` equals the node number (node 0 -> 0, node 1 -> 1, constant over all 72 calls), i.e. the
+        // slot holds this function's stale `node` argument from an earlier frame.
         let mut ts = ModTs::default();
+        ts.rate_id = self.ltssm_node() as i32;
         let mut rxts = ModTs::default();
         let mut sym = [0i32; TS_LENGTH];
 

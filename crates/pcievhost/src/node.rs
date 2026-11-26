@@ -11,6 +11,34 @@
 use crate::exec::Port;
 use crate::types::{FlitCallback, OsCallback, Pkt, PktCallback, PktId, PktSlab, Ts, MAX_LINK_WIDTH};
 
+thread_local! {
+    /// `ConfigurePcie(type, value, node)` issued by another node's program: C writes `pms[node]->usrconf` directly; here each
+    /// engine is owned by its own task, so the request waits here until the target engine next looks (`SendAck`).
+    static REMOTE_CFG: std::cell::RefCell<Vec<(i32, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// C `ConfigurePcie(type, value, node)` for a node other than the caller's.
+pub fn configure_pcie_remote(node: i32, type_: i32, value: i32) {
+    REMOTE_CFG.with(|q| q.borrow_mut().push((node, type_, value)));
+}
+
+/// Take the pending remote `ConfigurePcie` requests aimed at `node`.
+pub(crate) fn take_remote_cfg(node: i32) -> Vec<(i32, i32)> {
+    REMOTE_CFG.with(|q| {
+        let mut q = q.borrow_mut();
+        let mut mine = Vec::new();
+        q.retain(|&(n, t, v)| {
+            if n == node {
+                mine.push((t, v));
+                false
+            } else {
+                true
+            }
+        });
+        mine
+    })
+}
+
 /// `NUM_VIRTUAL_CHANNELS`.
 pub const NUM_VIRTUAL_CHANNELS: usize = 1;
 /// `FC_NUMTYPES`.

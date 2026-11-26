@@ -2112,6 +2112,9 @@ impl Engine {
     /// it in between other traffic.
     // C: pcie.c:SendAck
     pub fn send_ack(&mut self, sequence: i32) {
+        for (t, v) in crate::node::take_remote_cfg(self.pcie_node()) {
+            self.configure_pcie(t, v);
+        }
         if self.initialised && self.usrconf.drop_next_ack != 0 {
             self.usrconf.drop_next_ack = 0;
             let node = self.pcie_node();

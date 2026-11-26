@@ -1,3 +1,30 @@
 //! The C leaf modules of pcieVhost, linked for differential tests. Each module's `extern "C"` declarations live in
 //! `src/<module>.rs` (one file per Rust module of the port).
 #![allow(non_snake_case, non_camel_case_types, clippy::all)]
+pub mod pcicrc32;
+pub mod codec;
+pub mod codec_gen3;
+pub mod framing_gen3;
+pub mod fec;
+pub mod flit6_codec;
+pub mod flit;
+pub mod flit_stream;
+pub mod flit_dlp;
+pub mod tlp_prefix;
+pub mod gen6_flit;
+pub mod gen6_nego;
+pub mod mod_ts;
+pub mod ts_retimer;
+pub mod skp_sched;
+pub mod ltssm_rate;
+pub mod si_codec_si;
+pub mod si_channel;
+pub mod si_eq;
+pub mod si_noise;
+pub mod si_margin;
+pub mod si_com;
+pub mod si_pam4;
+pub mod si_stateye;
+pub mod si_compliance;
+pub mod si_gen7;
+pub mod si_ssc;

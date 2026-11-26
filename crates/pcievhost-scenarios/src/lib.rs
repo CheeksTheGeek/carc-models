@@ -14,12 +14,103 @@ pub type Make = Box<dyn FnOnce(Port) -> Program>;
 mod smoke;
 pub mod common;
 mod usercode;
+mod uc_1k;
+mod uc_aspm_l1;
+mod uc_cpl_delay;
+mod uc_cpl_timeout;
+mod uc_crc_err;
+mod uc_crs;
+mod uc_dyn_rate;
+mod uc_ecrc_err;
+mod uc_enum;
+mod uc_err_sig;
+mod uc_flit;
+mod uc_flit_asym;
+mod uc_flit_big;
+mod uc_flit_err;
+mod uc_flit_replay;
+mod uc_flit_stream;
+mod uc_gen2;
+mod uc_gen3;
+mod uc_gen3rev;
+mod uc_gen4;
+mod uc_gen5;
+mod uc_gen5_asym;
+mod uc_gen6;
+mod uc_gen6_degrade;
+mod uc_gen6_pam4;
+mod uc_hot_reset;
+mod uc_l0s;
+mod uc_l2;
+mod uc_len_err;
+mod uc_link_disable;
+mod uc_loopback;
+mod uc_mod_ts;
+mod uc_nak_discard;
+mod uc_nullify;
+mod uc_poison;
+mod uc_replay_timer;
+mod uc_retrain;
+mod uc_seq_stall;
+mod uc_seq_wrap;
+mod uc_si;
+mod uc_si_eq;
+mod uc_si_margin;
+mod uc_si_noise;
+mod uc_tc_echo;
 pub mod model;
 mod model_si;
 
 /// Every scenario name.
 pub fn names() -> &'static [&'static str] {
-    &["smoke", "usercode"]
+    &[
+        "smoke",
+        "usercode",
+        "usercode1k",
+        "usercodeAspmL1",
+        "usercodeCplDelay",
+        "usercodeCplTimeout",
+        "usercodeCrcErr",
+        "usercodeCrs",
+        "usercodeDynRate",
+        "usercodeEcrcErr",
+        "usercodeEnum",
+        "usercodeErrSig",
+        "usercodeFlit",
+        "usercodeFlitAsym",
+        "usercodeFlitBig",
+        "usercodeFlitErr",
+        "usercodeFlitReplay",
+        "usercodeFlitStream",
+        "usercodeGen2",
+        "usercodeGen3",
+        "usercodeGen3rev",
+        "usercodeGen4",
+        "usercodeGen5",
+        "usercodeGen5Asym",
+        "usercodeGen6",
+        "usercodeGen6Degrade",
+        "usercodeGen6Pam4",
+        "usercodeHotReset",
+        "usercodeL0s",
+        "usercodeL2",
+        "usercodeLenErr",
+        "usercodeLinkDisable",
+        "usercodeLoopback",
+        "usercodeModTs",
+        "usercodeNakDiscard",
+        "usercodeNullify",
+        "usercodePoison",
+        "usercodeReplayTimer",
+        "usercodeRetrain",
+        "usercodeSeqStall",
+        "usercodeSeqWrap",
+        "usercodeSi",
+        "usercodeSiEq",
+        "usercodeSiMargin",
+        "usercodeSiNoise",
+        "usercodeTcEcho",
+    ]
 }
 
 /// Node 0 runs `host` (`VUserMain0`), node 1 `endpoint` (`VUserMain1`).
@@ -42,6 +133,50 @@ pub fn program(name: &str, node: u32) -> Option<Make> {
     match name {
         "smoke" => Some(Box::new(move |port| Box::pin(smoke::main(port, node)))),
         "usercode" => Some(two(node, usercode::host, usercode::endpoint)),
+        "usercode1k" => Some(two(node, uc_1k::host, uc_1k::endpoint)),
+        "usercodeAspmL1" => Some(two(node, uc_aspm_l1::host, uc_aspm_l1::endpoint)),
+        "usercodeCplDelay" => Some(two(node, uc_cpl_delay::host, uc_cpl_delay::endpoint)),
+        "usercodeCplTimeout" => Some(two(node, uc_cpl_timeout::host, uc_cpl_timeout::endpoint)),
+        "usercodeCrcErr" => Some(two(node, uc_crc_err::host, uc_crc_err::endpoint)),
+        "usercodeCrs" => Some(two(node, uc_crs::host, uc_crs::endpoint)),
+        "usercodeDynRate" => Some(two(node, uc_dyn_rate::host, uc_dyn_rate::endpoint)),
+        "usercodeEcrcErr" => Some(two(node, uc_ecrc_err::host, uc_ecrc_err::endpoint)),
+        "usercodeEnum" => Some(two(node, uc_enum::host, uc_enum::endpoint)),
+        "usercodeErrSig" => Some(two(node, uc_err_sig::host, uc_err_sig::endpoint)),
+        "usercodeFlit" => Some(two(node, uc_flit::host, uc_flit::endpoint)),
+        "usercodeFlitAsym" => Some(two(node, uc_flit_asym::host, uc_flit_asym::endpoint)),
+        "usercodeFlitBig" => Some(two(node, uc_flit_big::host, uc_flit_big::endpoint)),
+        "usercodeFlitErr" => Some(two(node, uc_flit_err::host, uc_flit_err::endpoint)),
+        "usercodeFlitReplay" => Some(two(node, uc_flit_replay::host, uc_flit_replay::endpoint)),
+        "usercodeFlitStream" => Some(two(node, uc_flit_stream::host, uc_flit_stream::endpoint)),
+        "usercodeGen2" => Some(two(node, uc_gen2::host, uc_gen2::endpoint)),
+        "usercodeGen3" => Some(two(node, uc_gen3::host, uc_gen3::endpoint)),
+        "usercodeGen3rev" => Some(two(node, uc_gen3rev::host, uc_gen3rev::endpoint)),
+        "usercodeGen4" => Some(two(node, uc_gen4::host, uc_gen4::endpoint)),
+        "usercodeGen5" => Some(two(node, uc_gen5::host, uc_gen5::endpoint)),
+        "usercodeGen5Asym" => Some(two(node, uc_gen5_asym::host, uc_gen5_asym::endpoint)),
+        "usercodeGen6" => Some(two(node, uc_gen6::host, uc_gen6::endpoint)),
+        "usercodeGen6Degrade" => Some(two(node, uc_gen6_degrade::host, uc_gen6_degrade::endpoint)),
+        "usercodeGen6Pam4" => Some(two(node, uc_gen6_pam4::host, uc_gen6_pam4::endpoint)),
+        "usercodeHotReset" => Some(two(node, uc_hot_reset::host, uc_hot_reset::endpoint)),
+        "usercodeL0s" => Some(two(node, uc_l0s::host, uc_l0s::endpoint)),
+        "usercodeL2" => Some(two(node, uc_l2::host, uc_l2::endpoint)),
+        "usercodeLenErr" => Some(two(node, uc_len_err::host, uc_len_err::endpoint)),
+        "usercodeLinkDisable" => Some(two(node, uc_link_disable::host, uc_link_disable::endpoint)),
+        "usercodeLoopback" => Some(two(node, uc_loopback::host, uc_loopback::endpoint)),
+        "usercodeModTs" => Some(two(node, uc_mod_ts::host, uc_mod_ts::endpoint)),
+        "usercodeNakDiscard" => Some(two(node, uc_nak_discard::host, uc_nak_discard::endpoint)),
+        "usercodeNullify" => Some(two(node, uc_nullify::host, uc_nullify::endpoint)),
+        "usercodePoison" => Some(two(node, uc_poison::host, uc_poison::endpoint)),
+        "usercodeReplayTimer" => Some(two(node, uc_replay_timer::host, uc_replay_timer::endpoint)),
+        "usercodeRetrain" => Some(two(node, uc_retrain::host, uc_retrain::endpoint)),
+        "usercodeSeqStall" => Some(two(node, uc_seq_stall::host, uc_seq_stall::endpoint)),
+        "usercodeSeqWrap" => Some(two(node, uc_seq_wrap::host, uc_seq_wrap::endpoint)),
+        "usercodeSi" => Some(two(node, uc_si::host, uc_si::endpoint)),
+        "usercodeSiEq" => Some(two(node, uc_si_eq::host, uc_si_eq::endpoint)),
+        "usercodeSiMargin" => Some(two(node, uc_si_margin::host, uc_si_margin::endpoint)),
+        "usercodeSiNoise" => Some(two(node, uc_si_noise::host, uc_si_noise::endpoint)),
+        "usercodeTcEcho" => Some(two(node, uc_tc_echo::host, uc_tc_echo::endpoint)),
         _ => None,
     }
 }

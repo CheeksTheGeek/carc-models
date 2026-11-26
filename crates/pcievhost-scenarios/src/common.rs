@@ -264,7 +264,7 @@ const PM_CAPS: usize = 0x08;
 /// `ConfigureType0PcieCfg(node)` of the scenario endpoints: a type-0 header with PCIe, MSI and power-management
 /// capabilities, values and write masks.
 pub fn configure_type0_pcie_cfg(e: &mut pcievhost::node::Engine) {
-    let mut write = |e: &mut pcievhost::node::Engine, base: usize, v: &CfgImage, m: &CfgImage, n: usize| {
+    let write = |e: &mut pcievhost::node::Engine, base: usize, v: &CfgImage, m: &CfgImage, n: usize| {
         for idx in 0..n / 4 {
             e.write_config_space((base + idx * 4) as u32, v.word(idx));
             e.write_config_space_mask((base + idx * 4) as u32, m.word(idx));

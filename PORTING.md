@@ -109,3 +109,47 @@ The engine (E groups) is `impl Engine` blocks spread over `utils.rs`, `pcie.rs`,
 * **Holding `&mut self` across `.await`** is fine: the engine is owned by its node's program future.
 * **Process-global C state used by the engine:** the display format strings (`fmtupstr`, ... in displink.c, set once by
   `ConfigDispFormat`) become fields of `Engine` initialised identically in each node; `si_margin.c`'s globals per section 3.
+
+## 7. Scenario rules (S lanes)
+
+A scenario is `verilog/test/<name>/` of the fork (`VUserMain0.cpp` = node 0 via the C++ `pcieModelClass`, `VUserMain1.c` =
+node 1 via the C API). Its port is `crates/pcievhost-scenarios/src/<module>.rs` (already registered in `lib.rs`; the stub
+stops with PVH_FATAL), two `pub async fn`s `host(port, node)` and `endpoint(port, node)`.
+
+**Template:** `src/usercode.rs` (the Gen1 baseline, G3-green). Helpers: `src/common.rs` (glibc `rand()`, scoreboard,
+reset IRQ, type-0 config space). The C++ class is `src/model.rs` (`PcieModel`, generated: every C++ default argument is
+spelled out; check each call's overload/argument order against `pcieModelClass.h` of the fork). The C API is
+`pcie.e.<snake_name>` on the `Engine`.
+
+**Done = G3 PASS:** `oracle/g3.sh <name>` (b2b harness + `oracle/compare.py` against the golden run in
+`/root/lab/carc-models/oracle/runs/<name>`) prints `G3 PASS`, and the scenario's own verdict lines (`SCOREBOARD: ...`, the
+`PASS`/`FAIL` prints) match the oracle `log.txt`. Lane traces must be equal on every compared edge of both nodes, and the
+run must end on the same edge.
+
+**Port faithfully:** same call order, same `tag++` points, same buffers (`common::rand()` is glibc's `rand()`, one shared
+sequence per process: if both C nodes call `rand()` the interleaving is the simulator's; note it if it matters), same
+prints (`vprint!` with the C format turned into Rust `{}`; the display log should diff clean apart from same-edge
+interleaving of the two nodes' prints). `VWrite(PVH_FINISH/STOP/FATAL)` → `port.stop(addr::...)` then `return`.
+`VTick(n)` / plain `VWrite(addr, data, 0)` → `port.vwrite(..).await` (one clock); `delta = 1` → `port.access_now`.
+
+**When G3 fails, find the first divergent edge and the first divergent event; never guess:**
+1. `compare.py` prints the first divergent edge per node. Diff the display logs per stream (PCIED0/PCIEU1) to see the
+   first differing packet.
+2. Instrument both sides with the SAME print, gated on `PVH_DBG` (Rust: `if std::env::var_os("PVH_DBG").is_some() {
+   eprintln!(..) }`; C: `if (getenv("PVH_DBG")) fprintf(stderr, ..)`), keyed by node and `TicksSinceReset`, at the
+   decision that differs (queueing, Ack/Nak, FC update, LTSSM transitions...). Line them up: the first differing line is
+   the bug.
+3. The C oracle you instrument must be YOUR OWN COPY (the shared tree is read-only for lanes):
+   `cp -r /root/lab/pcievhost-oracle /root/lab/vproc $SCR/` (keep them siblings: the makefile uses `../../../vproc`),
+   then in `$SCR/pcievhost-oracle/verilog/test`: `rm -f ../../lib/libpcievhost.a ../../lib/obj/*.o libvproc.a obj/*.o;
+   rm -rf ../../../vproc/test/obj work; PVH_DBG=1 taskset -c 1-3 make -f makefile.verilator USRCDIR=<name> run`.
+4. Remove every debug print before committing.
+
+**Engine bugs** found this way are fixed in the engine (`crates/pcievhost/src/*.rs`) as the C does it, in a SEPARATE commit
+titled `engine: <what>` whose message names the scenario, the edge, the C line and the evidence (the lined-up debug
+output). Keep engine fixes minimal and C-faithful; never special-case a scenario in the engine. Re-run `oracle/g3.sh
+usercode` after any engine change (it must stay PASS) and `cargo test -p pcievhost`.
+
+Example (found on `usercode`): CLK_COUNT read during edge N must return N (the oracle reads it after the edge's
+non-blocking update), else TicksSinceReset is one low and the `% HdrConsumptionRate` FC phase moves an UpdateFC ahead of an
+Ack.

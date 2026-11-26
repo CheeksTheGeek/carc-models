@@ -28,3 +28,14 @@ equalisation convergence run) exceeds the 900 s cap the fork's own matrix uses; 
   same-edge write. A simulator that orders the two wrappers differently shifts node 1's view by one edge; the Rust glue can
   impose "node 0 first" if the G3 traces show it matters.
 * **First exchange** of each node at t=12000 (the first `clk_main` posedge after `notReset` is sampled by the model).
+
+## Known difference: usercodeGen2 under Carcilator (testbench clock semantics, not the model)
+
+All 45 scenarios pass G3 in the b2b harness, which clocks the nodes in the oracle's order. Under Carcilator, 44 of 45 pass
+edge for edge. usercodeGen2 passes its scoreboard but its lane trace is offset. It is the only scenario that switches
+`clkmux` mid-run (Gen2ClkSel: div-2 clock -> full-rate clock). Its clk_main starts three Clk periods early under the
+LRM: the time-0 X->1 of `Clk` and `clk_div2` is a posedge (LRM 9.4.2), and `clkmux`'s select flops have no reset value.
+Verilator 5.032 (the oracle) is two-state and produces no time-0 edge; Carcilator, its LRM interpreter and Icarus 12
+agree with each other (checked by the Carcilator session, 2026-11-26). Initialising the selects does not help, because
+the time-0 edge alone starts the pipeline early. In the other scenarios the extra edges fall before reset and the
+compare's alignment absorbs them.

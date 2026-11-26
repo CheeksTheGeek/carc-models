@@ -290,9 +290,11 @@ pub fn configure_type0_pcie_cfg(e: &mut pcievhost::node::Engine) {
     tm.u32(16, 0x0000_0fff);
     t.u32(20, 0x0000_0008); // bar[1]: 32-bit, prefetchable, 1K
     tm.u32(20, 0x0000_03ff);
-    for k in 2..6 {
-        t.u32(16 + 4 * k, 0);
-    }
+    t.u32(24, 0x0000_000c); // bar[2]: 64-bit, prefetchable (mask: all read-only)
+    t.u32(28, 0x0000_0000); // bar[3]: upper half of the 64-bit BAR2 (8G)
+    tm.u32(28, 0x0000_0001);
+    t.u32(32, 0); // bar[4]: disabled
+    t.u32(36, 0); // bar[5]: disabled
     t.u32(48, 0); // expansion_rom_base_addr
     tm.u32(48, 0x0000_07fe);
     t.u8(52, next_cap_ptr as u8); // capabilities_ptr

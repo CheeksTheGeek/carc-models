@@ -18,10 +18,16 @@ RX_SYNC = {'ExtractPhyInput', 'ProcessInput', 'PcieSendErrMsg', 'UpdateConsumedF
 ASYNC -= RX_SYNC
 
 
+KEYWORDS = {'type', 'ref', 'match', 'loop', 'move', 'fn', 'impl', 'self', 'mod', 'use', 'where', 'in', 'box', 'crate', 'dyn',
+            'super', 'trait', 'unsafe', 'yield', 'async', 'await', 'final', 'override', 'priv', 'abstract', 'become', 'do',
+            'macro', 'typeof', 'unsized', 'virtual', 'try', 'gen'}
+
+
 def snake(n):
     s = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', n)
     s = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1_\2', s)
-    return s.lower()
+    s = s.lower()
+    return s + '_' if s in KEYWORDS else s
 
 
 SCALAR = {'int': 'i32', 'signed': 'i32', 'long': 'i64', 'short': 'i16', 'unsigned': 'u32', 'unsigned int': 'u32',
@@ -63,6 +69,8 @@ def rust_param(p):
         return (rn, 'Option<FlitCallback>', '')
     if base == 'pPktData_t':
         return (rn, '&mut [PktData]' if not const_target else '&[PktData]', '')
+    if base == 'PktData_t' and ptr == 2:
+        return (rn, '&mut usize', 'out-pointer into the new packet\'s data: the index of that position')
     if base == 'char' and ptr == 1:
         return (rn, '&str' if const_target else '&mut String', '')
     if base == 'char' and ptr == 2:
@@ -89,6 +97,9 @@ def rust_ret(t):
         return f' -> {SCALAR[t]}'
     if t in ('char *', 'char*', 'const char *'):
         return ' -> String'
+    if t in ('int *', 'int*'):
+        # (GetRawTsSymbols: a pointer to a TS's TS_LENGTH raw symbols)
+        return ' -> [i32; TS_LENGTH]'
     return f' -> /* C: {t} */ ()'
 
 
@@ -126,10 +137,26 @@ for cfile, mod in FILES.items():
                           + ''.join(f'    // SIG: {x}\n' for x in notes if 'UNMAPPED' in x or 'slice' in x)
                           + f"    #[allow(unused_variables)]\n    {vis}{a}fn {snake(name)}({rs}){rust_ret(ret)} {{\n        todo!(\"C: {cfile}:{name}\")\n    }}\n"))
         report.append(f'{cfile}:{name} {"static " if is_static else ""}{"async " if a else ""}{"UNMAPPED" if unm else ""}')
+    ext = {'utils': 'UtilsState', 'pcie': 'PcieState', 'ltssm': 'LtssmState', 'displink': 'DispState'}.get(mod)
+    ext_decl = (f'/// Per-node state of {cfile} that `node::Engine` does not already hold (`Engine::{mod}_x`). The owning engine group adds\n'
+                f'/// fields here instead of editing `node.rs`; `Default` must equal the C initial values.\n'
+                f'#[derive(Clone, Debug, Default)]\npub struct {ext} {{}}\n\n') if ext else ''
+    extra = ext_decl + {
+        'mem': '/// mem.c per-node state (`PrimaryTable[node]` and what hangs off it). Group E3 fills in the fields.\n'
+               '#[derive(Clone, Debug, Default)]\npub struct MemState {}\n\n',
+        'ltssm': '/// `ConfigLinkInit_t` (ltssm.h): `LINK_INIT_NO_CHANGE` (-1) leaves a setting as it is.\n'
+                 '#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct ConfigLinkInit {\n'
+                 '    pub ltssm_linknum: i32,\n    pub ltssm_n_fts: i32,\n    pub ltssm_ts_ctl: i32,\n    pub ltssm_detect_quiet_to: i32,\n'
+                 '    pub ltssm_enable_tests: i32,\n    pub ltssm_force_tests: i32,\n    pub ltssm_poll_active_tx_count: i32,\n'
+                 '    pub ltssm_disable_disp_state: i32,\n}\n\n/// `LINK_INIT_NO_CHANGE`.\npub const LINK_INIT_NO_CHANGE: i32 = -1;\n\n'
+                 'impl Default for ConfigLinkInit {\n    /// `INIT_CFG_LINK_STRUCT`: every field `LINK_INIT_NO_CHANGE`.\n    fn default() -> Self {\n'
+                 '        let n = LINK_INIT_NO_CHANGE;\n        ConfigLinkInit { ltssm_linknum: n, ltssm_n_fts: n, ltssm_ts_ctl: n, ltssm_detect_quiet_to: n,'
+                 ' ltssm_enable_tests: n, ltssm_force_tests: n, ltssm_poll_active_tx_count: n, ltssm_disable_disp_state: n }\n    }\n}\n\n',
+    }.get(mod, '')
     hdr = (f'// SPDX-License-Identifier: GPL-3.0-or-later\n//! C: {cfile}. Engine port (PORTING.md sections 5 and 6). Generated stubs by '
            f'tools/gen_engine_stubs.py: replace each `todo!()` with the port; keep exported signatures.\n\n'
            '#![allow(clippy::needless_return, clippy::collapsible_if, clippy::collapsible_else_if)]\n\n'
-           'use crate::node::Engine;\n#[allow(unused_imports)]\nuse crate::types::*;\n\nimpl Engine {\n')
+           'use crate::node::Engine;\n#[allow(unused_imports)]\nuse crate::types::*;\n\n' + extra + 'impl Engine {\n')
     body = '\n'.join(f for _, f in fns)
     if '--check' not in sys.argv:
         dst = f'crates/pcievhost/src/{mod}.rs'

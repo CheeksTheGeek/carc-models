@@ -425,10 +425,11 @@ impl Engine {
 
         // We need to send an update if not both header and data infinite, if there's been a change in consumed credits and if
         // no header space left or data space less than max payload size (or equal 0 for non-posted).
-        let send_p_null = self.send_p.is_none();
+        // (C reads `state->send_p` at each condition: an earlier SendFC in this call may have queued a packet.)
 
         // Non-posted
         let f = &self.flwcntl;
+        let send_p_null = self.send_p.is_none();
         let t = FC_NONPOST;
         if f.consumed_hdr_credits[0][t] != 0 || f.consumed_data_credits[0][t] != 0 {
             if (f.consumed_hdr_updated[0][t] != 0 && f.advertised_hdr_credits[0][t].wrapping_sub(f.rx_hdr_credits[0][t]) == 0)
@@ -443,6 +444,7 @@ impl Engine {
 
         // Completions
         let f = &self.flwcntl;
+        let send_p_null = self.send_p.is_none();
         let t = FC_CMPL;
         if f.consumed_hdr_credits[0][t] != 0 || f.consumed_data_credits[0][t] != 0 {
             if (f.consumed_hdr_updated[0][t] != 0 && f.advertised_hdr_credits[0][t].wrapping_sub(f.rx_hdr_credits[0][t]) == 0)
@@ -458,6 +460,7 @@ impl Engine {
 
         // Posted
         let f = &self.flwcntl;
+        let send_p_null = self.send_p.is_none();
         let t = FC_POST;
         if f.consumed_hdr_credits[0][t] != 0 || f.consumed_data_credits[0][t] != 0 {
             if (f.consumed_hdr_updated[0][t] != 0 && f.advertised_hdr_credits[0][t].wrapping_sub(f.rx_hdr_credits[0][t]) == 0)

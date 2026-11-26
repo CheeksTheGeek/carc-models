@@ -135,8 +135,14 @@ The C model under Verilator is the reference (`/root/lab/pcievhost-oracle`, a de
 * C2. The foreign module (D3).
 * C3. Whatever the SV shell needs that Carcilator does not yet support, found in P3.
 
-## 7. Open decisions (owner)
+## 7. Decisions (owner)
 
-* License of the new (non-pcieVhost) models.
-* First memory shell: vendor-IP-shaped controller ports, or DRAM pins.
-* Push targets (nothing is pushed anywhere without the owner's word).
+* License of the new (non-pcieVhost) models: **proprietary, all rights reserved** (owner, 2026-11-26). Every new crate carries
+  `license = "LicenseRef-Proprietary"` and a header saying so; the pcieVhost port stays GPL-3.0-or-later in its own crates and
+  is never copied into a proprietary one (they talk through its public API only).
+* First memory shell: **DRAM pins first** (owner, 2026-11-26): the DDR4 device model + JEDEC timing/protocol checker at the
+  pins; DFI and the MIG-shaped controller shell follow on top of it.
+* JEDEC specifications: the owner downloads them (JESD79-4 first) and gives the path; DDR4 starts when it is on disk.
+* C2 (foreign module): requested from the Carcilator session 2026-11-26 (requirements 1-6 in the request); the owner
+  schedules it against Carcilator's four-state performance work. Until then the models attach through the DPI shell.
+* Push targets: still open (nothing is pushed anywhere without the owner's word).

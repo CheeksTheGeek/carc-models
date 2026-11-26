@@ -91,6 +91,16 @@ The engine (E groups) is `impl Engine` blocks spread over `utils.rs`, `pcie.rs`,
   set `draining_queue`, so every send they make is a queue-only enqueue. Port those sends as calls to synchronous
   enqueue-only helpers (e.g. `send_fc_queued`, `message_queued`), and `assert!(self.draining_queue, "...")` where C passes
   `draining_queue` as the `queue` argument: if C could ever reach `SendPacket` there, the port panics rather than diverging.
+* **Queue-only sends (`_q`), the E0/E1 contract.** The receive path calls these `pcie.c` functions, always with
+  `queue = true` (or `draining_queue`, which is set there): `SendFC`, `Message`, `MessageVendorDigest`, `MemWriteDigest`,
+  `PartCompletionDelay`, `PartCompletionLockDelay`, `FlitCarrierEmit`, `FlitStreamAck`, `FlitStreamReplayFrom`,
+  `FlitStreamSendAckNak`. Group E1 provides for each a synchronous `pub fn <snake_name>_q(&mut self, <the same arguments
+  without queue>)` (same return type) that does exactly what C does with `queue = true`; the `async fn <snake_name>` calls
+  it and then, when `queue` is false, `self.send_packet().await` where the C sends. If the C would reach `SendPacket` even
+  with `queue = true` (`WaitTxSeqWindow` with a full sequence window), the `_q` variant does what C's re-entered
+  `SendPacket` does: print `"SendPacket: %s***Error --- Re-entered SendPacket() at node %d%s\n"` and `self.port.stop(PVH_FATAL)`.
+  Group E0 calls only the `_q` variants from the receive path. Functions that pass a literal `true` for queue everywhere
+  (`FlitStreamAck`, `FlitStreamReplayFrom`, `FlitStreamSendAckNak`, `FlitCarrierEmit` from them) may be fully synchronous.
 * **`VPrint` is `printf`** (`crate::vprint!`); `DebugVPrint` compiles to nothing in the oracle build: drop it.
 * **Packets.** `malloc` of an `sPkt_t` + data is `self.pkts.alloc(Pkt { .. })`; `DISCARD_PACKET`/`CheckFree` is
   `self.pkts.take(id)`; `&this->AckHolder` is `ACK_HOLDER` (its data is the slab slot's own `data`).

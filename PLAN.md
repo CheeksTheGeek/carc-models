@@ -144,6 +144,12 @@ The C model under Verilator is the reference (`/root/lab/pcievhost-oracle`, a de
   proprietary model meant to ship separately must not depend on the pcieVhost crates: transaction-level PCIe models that
   ship proprietary get their own clean-room engine written from the PCIe Base Specification, and the GPL port remains
   their differential oracle (run side by side, never linked into the shipped artifact).
+* Owner's position (2026-11-26): the Rust pcieVhost is an exhaustive rewrite, not code reuse, so it is not bound by the GPL
+  (Google v. Oracle cited). The lead's note: a function-by-function translation that keeps the C's structure, names and
+  comments is generally a derivative work (translation), and Google v. Oracle was a fair-use ruling on API declarations; the
+  port's files keep their GPL-3.0-or-later headers until the owner decides otherwise. Working rule: PCIe shells are built on
+  the Rust pcieVhost now as proprietary crates (internal use); whether anything is distributed, and under which license, is
+  the owner's decision before any distribution.
 * First memory shell: **DRAM pins first** (owner, 2026-11-26): the DDR4 device model + JEDEC timing/protocol checker at the
   pins; DFI and the MIG-shaped controller shell follow on top of it.
 * JEDEC specifications: the owner downloads them (JESD79-4 first) and gives the path; DDR4 starts when it is on disk.

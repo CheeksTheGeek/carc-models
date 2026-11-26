@@ -61,7 +61,7 @@ fn run(seed: u64, ops: usize, gen3_prob: (u32, u32), base: i32) {
             unsafe { c::InitCodecGen3Banks(node) };
             init_codec_gen3_banks(&mut st);
         }
-        let mut use128 = r.chance(gen3_prob.0, gen3_prob.1) as i32;
+        let mut use128 = r.chance(u64::from(gen3_prob.0), u64::from(gen3_prob.1)) as i32;
         let mut precode = r.below(2) as i32;
         let (mut no_scr, mut no_8b) = (r.below(4) == 0, r.below(6) == 0);
         let mut lane = 0i32;

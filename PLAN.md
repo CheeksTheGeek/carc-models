@@ -139,7 +139,11 @@ The C model under Verilator is the reference (`/root/lab/pcievhost-oracle`, a de
 
 * License of the new (non-pcieVhost) models: **proprietary, all rights reserved** (owner, 2026-11-26). Every new crate carries
   `license = "LicenseRef-Proprietary"` and a header saying so; the pcieVhost port stays GPL-3.0-or-later in its own crates and
-  is never copied into a proprietary one (they talk through its public API only).
+  no GPL code is ever copied into a proprietary one. Note: a binary that links a proprietary crate WITH the GPL pcieVhost
+  crates is a combined work, and distributing it falls under the GPL (internal use creates no obligation). So any
+  proprietary model meant to ship separately must not depend on the pcieVhost crates: transaction-level PCIe models that
+  ship proprietary get their own clean-room engine written from the PCIe Base Specification, and the GPL port remains
+  their differential oracle (run side by side, never linked into the shipped artifact).
 * First memory shell: **DRAM pins first** (owner, 2026-11-26): the DDR4 device model + JEDEC timing/protocol checker at the
   pins; DFI and the MIG-shaped controller shell follow on top of it.
 * JEDEC specifications: the owner downloads them (JESD79-4 first) and gives the path; DDR4 starts when it is on disk.

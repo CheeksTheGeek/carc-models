@@ -14,6 +14,8 @@ mkdir -p "$OUT"
 scen=("$@")
 [ ${#scen[@]} -eq 0 ] && scen=($(cd /root/lab/pcievhost-oracle/verilog/test && ls -d usercode* | sort))
 
+# (ARCHFLAG must be ONE token: the makefile passes it unquoted to a recursive make, which would read "-O2" as its own
+# output-sync option. -m64 is the x86-64 default, so -O2 alone is the optimised build.)
 # private oracle copy (the makefile finds VProc at ../../../vproc)
 O=$OUT/oracle
 if [ ! -d $O/pcievhost-oracle ]; then
@@ -35,7 +37,7 @@ build_carc $OUT/carc-trace +define+PVH_TRACE || { echo "carc trace build failed"
 oracle_build() { # scenario optflag tracedefine
   rm -f $O/pcievhost-oracle/lib/libpcievhost.a $O/pcievhost-oracle/lib/obj/*.o $VT/libvproc.a $VT/obj/*.o
   rm -rf $O/vproc/test/obj $VT/work
-  (cd $VT && taskset -c 1-3 timeout 1800 make -f makefile.verilator USRCDIR=$1 ARCHFLAG="-m64 $2" USRSIMFLAGS="$3" all > /dev/null 2>&1)
+  (cd $VT && taskset -c 1-3 timeout 1800 make -f makefile.verilator USRCDIR=$1 ARCHFLAG="$2" USRSIMFLAGS="$3" all > /dev/null 2>&1)
 }
 
 tsec() { # dir cmd... -> prints the best of 3 wall times in seconds (ns clock)
@@ -54,7 +56,7 @@ for s in "${scen[@]}"; do
   for k in o0 o2 rs; do cp -r /root/lab/pcievhost-oracle/verilog/test/hex $r/$k/ 2>/dev/null; done
   if [ $s = usercodeSiEq ]; then
     for k in o0 o2; do
-      oracle_build $s "$([ $k = o2 ] && echo -O2)" +define+PVH_TRACE
+      oracle_build $s "$([ $k = o2 ] && echo -O2 || echo -m64)" +define+PVH_TRACE
       cp $VT/work/Vtest $r/$k/Vtest
       (cd $r/$k && rm -f pvh_trace_*.txt && timeout $SIEQ_CAP taskset -c $CORE ./Vtest > run.log 2>&1)
     done
@@ -63,7 +65,7 @@ for s in "${scen[@]}"; do
     awk -v s=$s -v a=$e0 -v b=$e2 -v c=$er -v t=$SIEQ_CAP 'BEGIN{printf "%-22s %9s %9s %9s %8.2f %8.2f   (edges/s: %.0f %.0f %.0f in %ds)\n", s, "-", "-", "-", c/a, c/b, a/t, b/t, c/t, t}' | tee -a $OUT/g4.txt
     continue
   fi
-  oracle_build $s "" ""; cp $VT/work/Vtest $r/o0/Vtest; t0=$(tsec $r/o0 ./Vtest)
+  oracle_build $s -m64 ""; cp $VT/work/Vtest $r/o0/Vtest; t0=$(tsec $r/o0 ./Vtest)
   oracle_build $s -O2 ""; cp $VT/work/Vtest $r/o2/Vtest; t2=$(tsec $r/o2 ./Vtest)
   tr=$(tsec $r/rs $OUT/carc/obj/Vtest +PVH_SCENARIO=$s)
   ok=$(grep -ac 'finish' $r/o0/run.log)/$(grep -ac 'finish' $r/o2/run.log)/$(grep -ac 'finish' $r/rs/run.log)

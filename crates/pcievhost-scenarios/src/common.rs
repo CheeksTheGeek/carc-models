@@ -264,6 +264,11 @@ const PM_CAPS: usize = 0x08;
 /// `ConfigureType0PcieCfg(node)` of the scenario endpoints: a type-0 header with PCIe, MSI and power-management
 /// capabilities, values and write masks.
 pub fn configure_type0_pcie_cfg(e: &mut pcievhost::node::Engine) {
+    configure_type0_pcie_cfg_bars(e, false);
+}
+
+/// `configure_type0_pcie_cfg` with the BAR2/3 pair as a 64-bit prefetchable BAR (`bar2_64bit`, usercodeEnum's endpoint).
+pub fn configure_type0_pcie_cfg_bars(e: &mut pcievhost::node::Engine, bar2_64bit: bool) {
     let write = |e: &mut pcievhost::node::Engine, base: usize, v: &CfgImage, m: &CfgImage, n: usize| {
         for idx in 0..n / 4 {
             e.write_config_space((base + idx * 4) as u32, v.word(idx));
@@ -290,11 +295,19 @@ pub fn configure_type0_pcie_cfg(e: &mut pcievhost::node::Engine) {
     tm.u32(16, 0x0000_0fff);
     t.u32(20, 0x0000_0008); // bar[1]: 32-bit, prefetchable, 1K
     tm.u32(20, 0x0000_03ff);
-    t.u32(24, 0x0000_000c); // bar[2]: 64-bit, prefetchable (mask: all read-only)
-    t.u32(28, 0x0000_0000); // bar[3]: upper half of the 64-bit BAR2 (8G)
-    tm.u32(28, 0x0000_0001);
-    t.u32(32, 0); // bar[4]: disabled
-    t.u32(36, 0); // bar[5]: disabled
+    if bar2_64bit {
+        // usercodeEnum's endpoint: bar[2] 64-bit prefetchable (mask: all read-only), bar[3] its upper half (8G)
+        t.u32(24, 0x0000_000c);
+        t.u32(28, 0x0000_0000);
+        tm.u32(28, 0x0000_0001);
+        t.u32(32, 0); // bar[4]: disabled
+        t.u32(36, 0); // bar[5]: disabled
+    } else {
+        // every other scenario's endpoint: bar[2..5] = 0
+        for k in 2..6 {
+            t.u32(16 + 4 * k, 0);
+        }
+    }
     t.u32(48, 0); // expansion_rom_base_addr
     tm.u32(48, 0x0000_07fe);
     t.u8(52, next_cap_ptr as u8); // capabilities_ptr

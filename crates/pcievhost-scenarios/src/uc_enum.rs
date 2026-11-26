@@ -2,7 +2,7 @@
 //! Scenario `usercodeEnum`: `verilog/test/usercodeEnum/VUserMain0.cpp` (node 0, host) and `VUserMain1.c` (node 1, endpoint).
 //! The host enumerates the endpoint: reads the common header, sizes and programs the BARs, then walks the capability list.
 
-use crate::common::{configure_type0_pcie_cfg, register_reset_irq, tlp_payload_idx, RST_DEASSERT_INT};
+use crate::common::{configure_type0_pcie_cfg_bars, register_reset_irq, tlp_payload_idx, RST_DEASSERT_INT};
 use crate::model::PcieModel;
 use pcievhost::bus::addr;
 use pcievhost::consts::*;
@@ -287,7 +287,7 @@ pub async fn endpoint(port: Port, node: u32) {
     port.vwrite(addr::LINK_STATE, 0, false).await;
     let interrupt = register_reset_irq(&port);
     pcie.pcie_seed(node);
-    configure_type0_pcie_cfg(&mut pcie.e);
+    configure_type0_pcie_cfg_bars(&mut pcie.e, true);
     loop {
         pcie.send_os(IDL as i32).await;
         if interrupt.get() != 0 {

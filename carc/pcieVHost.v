@@ -147,6 +147,7 @@ assign {LinkOut15, LinkOut14, LinkOut13, LinkOut12, LinkOut11, LinkOut10, LinkOu
 // Same trace as the oracle wrapper (carc-models G3): settled outputs at each falling edge
 integer pvh_trace_fd;
 initial pvh_trace_fd = $fopen($sformatf("pvh_trace_%0d.txt", NodeNum), "w");
+final $fclose(pvh_trace_fd);
 always @(negedge clk_main)
     $fwrite(pvh_trace_fd, "O %0t %04h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h %03h\n", $time, ElecIdleOut,
             LinkOut0, LinkOut1, LinkOut2, LinkOut3, LinkOut4, LinkOut5, LinkOut6, LinkOut7,

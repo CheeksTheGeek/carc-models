@@ -158,10 +158,12 @@ for cfile, mod in FILES.items():
            '#![allow(clippy::needless_return, clippy::collapsible_if, clippy::collapsible_else_if)]\n\n'
            'use crate::node::Engine;\n#[allow(unused_imports)]\nuse crate::types::*;\n\n' + extra + 'impl Engine {\n')
     body = '\n'.join(f for _, f in fns)
-    if '--check' not in sys.argv:
+    if __name__ == '__main__' and '--check' not in sys.argv:
         dst = f'crates/pcievhost/src/{mod}.rs'
         prev = open(dst).read()
         keep = prev.split('// ---- engine stubs')[0] if '// ---- engine stubs' in prev else ''
         open(dst, 'w').write(hdr + body + '}\n')
-print('\n'.join(report))
-print(f'{len(report)} functions; async {sum(1 for r in report if "async" in r)}; unmapped {sum(1 for r in report if "UNMAPPED" in r)}', file=sys.stderr)
+if __name__ == '__main__':
+    print('\n'.join(report))
+if __name__ == '__main__':
+    print(f'{len(report)} functions; async {sum(1 for r in report if "async" in r)}; unmapped {sum(1 for r in report if "UNMAPPED" in r)}', file=sys.stderr)

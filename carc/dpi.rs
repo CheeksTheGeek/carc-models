@@ -15,6 +15,9 @@ use std::cell::RefCell;
 
 struct Node {
     runner: Runner,
+    /// `PVH_TRACE_DIR=<dir>`: `pvh_trace_<node>.txt` with one `O <edge> <ElecIdleOut> <LinkOut0..15>` line per clock (the
+    /// oracle's falling-edge record: the outputs this edge drove), line-buffered so it survives any exit path.
+    trace: Option<std::io::LineWriter<std::fs::File>>,
     x_edges: u64,
     first_x_edge: Option<u64>,
     edges: u64,
@@ -63,7 +66,11 @@ pub fn pvh_init(node: i32, lanes: i32, ep: i32, disable_scrambling: i32, disable
         if n.len() <= i {
             n.resize_with(i + 1, || None);
         }
-        n[i] = Some(Node { runner, x_edges: 0, first_x_edge: None, edges: 0 });
+        let trace = std::env::var_os("PVH_TRACE_DIR").map(|d| {
+            let p = std::path::Path::new(&d).join(format!("pvh_trace_{node}.txt"));
+            std::io::LineWriter::new(std::fs::File::create(&p).expect("pvh trace file"))
+        });
+        n[i] = Some(Node { runner, trace, x_edges: 0, first_x_edge: None, edges: 0 });
     });
 }
 
@@ -97,6 +104,14 @@ pub fn pvh_clock(
         }
         nd.edges += 1;
         let out = nd.runner.clock(pins);
+        if let Some(w) = nd.trace.as_mut() {
+            use std::io::Write as _;
+            let mut line = format!("O {} {:04x}", nd.edges, out.elec_idle_out);
+            for l in out.link_out {
+                line.push_str(&format!(" {l:03x}"));
+            }
+            let _ = writeln!(w, "{line}");
+        }
         let mut v = BitVec::zero(160);
         for (k, o) in out.link_out.iter().enumerate() {
             v.set_slice(10 * k as i64, &BitVec::from_u64(10, u64::from(*o)));

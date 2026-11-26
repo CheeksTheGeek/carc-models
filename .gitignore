@@ -2,3 +2,4 @@ target/
 oracle/runs/*/trace_*.txt.zst
 .claude/
 oracle/runs/
+tools/__pycache__/

@@ -110,6 +110,10 @@ impl Bus {
     /// [`Bus::end_clock`] (they are non-blocking assignments at the same edge in the wrapper).
     pub fn begin_clock(&mut self, pins: PinsIn) {
         self.pins_in = pins;
+        // ClkCount <= ClkCount + 1 at this edge: under Verilator the #RegDel is dropped and VProc's Update access runs after
+        // the edge's non-blocking assignments, so a CLK_COUNT read during edge N returns N (oracle-measured: TicksSinceReset
+        // synced one higher than the pre-edge count, which shifts the UpdateFC consumption phase).
+        self.clk_count = self.clk_count.wrapping_add(1);
     }
 
     /// VProc's `Interrupt` input: `{notReset & ~notResetLast, 2'b00}`.
@@ -120,7 +124,6 @@ impl Bus {
     /// End of a clock: the non-blocking updates of the edge, then the pins out.
     pub fn end_clock(&mut self) -> PinsOut {
         self.not_reset_last = self.pins_in.not_reset;
-        self.clk_count = self.clk_count.wrapping_add(1);
         let c = std::mem::take(&mut self.control);
         PinsOut {
             link_out: self.link_out(),
@@ -243,12 +246,13 @@ mod tests {
         b.access(addr::PVH_INVERT, 0xf, true);
         assert_eq!(b.access(0, 0x0aa, true), 0x222 ^ 0x3ff);
         assert_eq!(b.link_out()[15], 0x0aa ^ 0x3ff);
-        // the clock count and the reset-rise interrupt follow the non-blocking updates
-        assert_eq!(b.access(addr::CLK_COUNT, 0, false), 0);
+        // the clock count includes this edge (read after its non-blocking update); the reset-rise interrupt uses the
+        // pre-edge notResetLast
+        assert_eq!(b.access(addr::CLK_COUNT, 0, false), 1);
         assert_eq!(b.interrupt(), 4);
         b.end_clock();
         b.begin_clock(pins);
-        assert_eq!(b.access(addr::CLK_COUNT, 0, false), 1);
+        assert_eq!(b.access(addr::CLK_COUNT, 0, false), 2);
         assert_eq!(b.interrupt(), 0);
     }
 }

@@ -13,9 +13,8 @@ export PATH=/root/.cargo/bin:$PATH CARCILATOR_CODEGEN=native CARCILATOR_TARGET_D
 export TMPDIR=${TMPDIR:-/mnt/ssd/carc-ia/x1/tmp}
 cd "$OUT"
 exec taskset -c "$CPUS" "$CARC" --binary --build -Mdir obj --top-module test \
-  +define+VPROC_SV +define+DISP_LINK_WIDE +define+VERILATOR -Wno-WIDTH \
+  +define+VPROC_SV +define+DISP_LINK_WIDE +define+VERILATOR -Wno-WIDTH "$@" \
   +incdir+"$PVH_V/headers" +incdir+"$PVH_V/test" \
   "$PVH_V/lib/Serialiser.v" "$PVH_V/lib/clkmux.v" "$PVH_V/PcieSwDispLink/PcieSwDispLink.v" \
   "$HERE/carc/pcieVHost.v" "$PVH_V/test/test.v" "$HERE/carc/dpi.rs" \
-  --rust-dep pcievhost="$HERE/crates/pcievhost" --rust-dep pcievhost-scenarios="$HERE/crates/pcievhost-scenarios" \
-  "$@"
+  --rust-dep pcievhost="$HERE/crates/pcievhost" --rust-dep pcievhost-scenarios="$HERE/crates/pcievhost-scenarios"

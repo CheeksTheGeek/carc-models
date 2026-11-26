@@ -131,17 +131,25 @@ pub fn si_channel_apply(c: &mut SiChan, tx_wave: &[f64], nsamples: usize, rx_wav
     let h = &c.h;
     let hist = &mut c.hist[lane];
 
-    for i in 0..nsamples {
+    let h = &h[..taps];
+    let tx = &tx_wave[..nsamples];
+    for (i, out) in rx_wave[..nsamples].iter_mut().enumerate() {
         let mut acc = 0.0f64;
-        // j ascending, as C: the first i+1 taps read this symbol, the rest the carried history.
+        // j ascending, as C: the first i+1 taps read this symbol (tx[i], tx[i-1], ...), the rest the carried history
+        // (hist[0], hist[1], ...). Same terms in the same order as the C loop (bit-exact); the slices only hoist the bounds
+        // checks out of the inner loops.
         let split = if i + 1 < taps { i + 1 } else { taps };
-        for j in 0..split {
-            acc += h[j] * tx_wave[i - j];
+        for (hj, x) in h[..split].iter().zip(tx[..=i].iter().rev()) {
+            acc += hj * x;
         }
-        for j in split..taps {
-            acc += h[j] * hist[(j - i) - 1]; // (-idx)-1 in [0,H)
+        if split < taps {
+            // here split = i + 1, so the history index (j - i) - 1 starts at 0
+            let rest = &h[split..];
+            for (hj, x) in rest.iter().zip(hist[..rest.len()].iter()) {
+                acc += hj * x;
+            }
         }
-        rx_wave[i] = acc;
+        *out = acc;
     }
 
     // Update history: the newest (taps-1) input samples, hist[0] = most recent. In place and in C's order (a short symbol

@@ -1,0 +1,3 @@
+target/
+oracle/runs/*/trace_*.txt.zst
+.claude/

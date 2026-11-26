@@ -23,6 +23,14 @@ use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 pub struct Shared {
     pub bus: Bus,
     irq: Option<Box<dyn FnMut(u32)>>,
+    /// `Port::stop` ran: later accesses are ignored.
+    stopped: bool,
+}
+
+impl Shared {
+    fn access(&mut self, addr: u32, data: u32, we: bool) -> u32 {
+        if self.stopped { 0 } else { self.bus.access(addr, data, we) }
+    }
 }
 
 /// The program's handle on its wrapper: `VWrite`, `VRead`, `VRegIrq`. Cheap to clone (the engine and the user program
@@ -36,7 +44,7 @@ impl Port {
     /// `VWrite(addr, data, delta, node)`: a delta write returns at once; a tick write returns after the next edge. Either way
     /// the value returned is `DataIn` of this access (sampled now).
     pub async fn vwrite(&self, addr: u32, data: u32, delta: bool) -> u32 {
-        let r = self.shared.borrow_mut().bus.access(addr, data, true);
+        let r = self.shared.borrow_mut().access(addr, data, true);
         if !delta {
             Tick::default().await;
         }
@@ -45,7 +53,7 @@ impl Port {
 
     /// `VRead(addr, &data, delta, node)`.
     pub async fn vread(&self, addr: u32, delta: bool) -> u32 {
-        let r = self.shared.borrow_mut().bus.access(addr, 0, false);
+        let r = self.shared.borrow_mut().access(addr, 0, false);
         if !delta {
             Tick::default().await;
         }
@@ -54,7 +62,7 @@ impl Port {
 
     /// A delta access needs no `.await`: the engine's register reads and writes that never tick can call this directly.
     pub fn access_now(&self, addr: u32, data: u32, we: bool) -> u32 {
-        self.shared.borrow_mut().bus.access(addr, data, we)
+        self.shared.borrow_mut().access(addr, data, we)
     }
 
     /// `VRegIrq(handler, node)`: `handler(value)` runs at each edge whose interrupt input differs from the previous edge's.
@@ -68,16 +76,29 @@ impl Port {
     }
 
     /// `VWrite(PVH_FATAL|PVH_STOP|PVH_FINISH, 0, 0, node)`: the simulation ends at this edge. In C the thread blocks in that
-    /// exchange for good; here the program unwinds to [`Runner::clock`], which reports the control on the pins and never polls
-    /// the program again. Synchronous, so error paths do not make their functions `async`.
-    pub fn stop(&self, addr: u32) -> ! {
-        self.shared.borrow_mut().bus.access(addr, 0, true);
-        std::panic::resume_unwind(Box::new(StopSignal));
+    /// exchange for good. Here (the model is built with `panic = "abort"`, so nothing may unwind) the control is recorded, the
+    /// program's later register accesses are ignored and its printing is muted until it reaches its next `.await`, and
+    /// [`Runner::clock`] then drops it. Synchronous, so error paths do not make their functions `async`; the port returns
+    /// from the calling function right after (`self.port.stop(PVH_FATAL); return ...;`).
+    pub fn stop(&self, addr: u32) {
+        let mut s = self.shared.borrow_mut();
+        if !s.stopped {
+            s.bus.access(addr, 0, true);
+            s.stopped = true;
+        }
+        PRINT_ENABLED.with(|p| p.set(false));
+    }
+
+    /// Has this node's program stopped the simulation?
+    pub fn stopped(&self) -> bool {
+        self.shared.borrow().stopped
     }
 }
 
-/// The unwind payload of [`Port::stop`].
-pub struct StopSignal;
+thread_local! {
+    /// Printing of the node being polled (muted after its `Port::stop`): read by [`crate::vprint!`].
+    pub static PRINT_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
 
 /// One clock edge of waiting: `Pending` once, `Ready` when polled again (at the next edge).
 #[derive(Default)]
@@ -111,7 +132,7 @@ impl Runner {
         F: FnOnce(Port) -> Fut,
         Fut: Future<Output = ()> + 'static,
     {
-        let shared = Rc::new(RefCell::new(Shared { bus: Bus::new(params), irq: None }));
+        let shared = Rc::new(RefCell::new(Shared { bus: Bus::new(params), irq: None, stopped: false }));
         let program = Box::pin(make(Port { shared: shared.clone() }));
         Runner { shared, program: Some(program), irq_last: 0 }
     }
@@ -135,13 +156,12 @@ impl Runner {
         if let Some(p) = self.program.as_mut() {
             let waker = noop_waker();
             let mut cx = Context::from_waker(&waker);
-            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.as_mut().poll(&mut cx)));
-            match polled {
-                Ok(Poll::Pending) => {}
-                Ok(Poll::Ready(())) => self.program = None,
-                // `Port::stop`: the program ended the simulation at this edge
-                Err(e) if e.is::<StopSignal>() => self.program = None,
-                Err(e) => std::panic::resume_unwind(e),
+            PRINT_ENABLED.with(|e| e.set(true));
+            let ready = p.as_mut().poll(&mut cx).is_ready();
+            PRINT_ENABLED.with(|e| e.set(true));
+            // a returned program, or one that stopped the simulation at this edge (`Port::stop`), is never polled again
+            if ready || self.shared.borrow().stopped {
+                self.program = None;
             }
         }
         self.shared.borrow_mut().bus.end_clock()
@@ -150,6 +170,11 @@ impl Runner {
     /// Has the program returned?
     pub fn finished(&self) -> bool {
         self.program.is_none()
+    }
+
+    /// The node number (`NodeNum` parameter).
+    pub fn node(&self) -> u32 {
+        self.shared.borrow().bus.params.node
     }
 }
 
@@ -218,6 +243,11 @@ mod tests {
         let mut r = Runner::new(Params::default(), |port| async move {
             port.vwrite(addr::LINK_STATE, 0, false).await;
             port.stop(addr::PVH_FATAL);
+            // (code after a stop runs to the next await with its accesses ignored)
+            port.vwrite(addr::PVH_FINISH, 0, true).await;
+            loop {
+                port.vread(addr::RESET_STATE, false).await;
+            }
         });
         assert_eq!(r.clock(PinsIn::default()).control, crate::bus::Control::Run);
         assert_eq!(r.clock(PinsIn::default()).control, crate::bus::Control::Fatal);

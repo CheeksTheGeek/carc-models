@@ -81,8 +81,11 @@ The engine (E groups) is `impl Engine` blocks spread over `utils.rs`, `pcie.rs`,
   synchronous. A lane exchange is `self.port.vwrite(LINKADDR0 + lane, code, lane != width - 1).await`.
 * **Delta exchanges** (`VWrite`/`VRead` with a non-zero `delta` literal: `LINK_STATE`, `GEN2_CLK`, `CLK_COUNT`, ...) are
   `self.port.access_now(addr, data, we)`, synchronous.
-* **Stops.** `VWrite(PVH_FATAL|PVH_STOP|PVH_FINISH, 0, 0, node)` is `self.port.stop(addr)` (synchronous, never returns), so
-  error paths and `CheckContDisp` do not make their callers `async`.
+* **Stops.** `VWrite(PVH_FATAL|PVH_STOP|PVH_FINISH, 0, 0, node)` is `self.port.stop(addr)` followed at once by a `return`
+  (with the function's default value) from the calling function. It is synchronous, so error paths and `CheckContDisp` do
+  not make their callers `async`. In C the thread never came back from that exchange; the model is built with
+  `panic = "abort"` so nothing may unwind: after `stop` the node's register accesses are ignored and its printing is
+  muted until its next `.await`, where the runner drops it. Never `panic!`/`unwrap` on an error path the C handles with a stop.
 * **The receive path is synchronous.** `ExtractPhyInput` and everything it calls (`ProcessInput`, `ProcessOS`,
   `UpdateConsumedFC`, `PcieSendErrMsg`, `CheckDelayQueue`, `CheckSkips`, ...) run inside `SendPacket`/`SendOs`/`SendTs`, which
   set `draining_queue`, so every send they make is a queue-only enqueue. Port those sends as calls to synchronous

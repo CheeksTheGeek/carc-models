@@ -15,8 +15,11 @@ pub mod libm;
 #[macro_export]
 macro_rules! vprint {
     ($($a:tt)*) => {{
-        use std::io::Write as _;
-        let _ = write!(std::io::stdout().lock(), $($a)*);
+        // (muted after the node stopped the simulation: in C that code never ran)
+        if $crate::exec::PRINT_ENABLED.with(|e| e.get()) {
+            use std::io::Write as _;
+            let _ = write!(std::io::stdout().lock(), $($a)*);
+        }
     }};
 }
 

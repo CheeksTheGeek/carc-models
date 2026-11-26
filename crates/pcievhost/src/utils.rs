@@ -4,7 +4,7 @@
 //!
 //! The receive path is synchronous: every send it makes is a queue-only `_q` variant of the `pcie.c` send (group E1). Until
 //! E1 lands, the `_q` functions and the two display format strings of `displink.c` (group E3) are declared in the
-//! `CONTRACT` blocks at the end of this file.
+//! (The `CONTRACT` stand-ins for other groups' functions were removed at the merge.)
 
 #![allow(clippy::needless_return, clippy::collapsible_if, clippy::collapsible_else_if)]
 
@@ -2831,59 +2831,16 @@ impl Engine {
     }
 }
 
-// CONTRACT(E1): the queue-only sends of pcie.c the receive path calls (PORTING.md section 6). Group E1 defines them in
-// pcie.rs with exactly these signatures (the async signature minus `queue`); delete this block at the merge.
-#[allow(unused_variables)]
+// displink.c's display format strings (C globals `fmterrstr`, `fmtnormstr`, set by `ConfigDispFormat`): per-node state of
+// `displink::DispState` (PORTING.md section 6).
 impl Engine {
-    /// CONTRACT(E1): `SendFC(..., queue = true)`.
-    pub fn send_fc_q(&mut self, type_: i32, vc: i32, hdrfc: i32, datafc: i32) {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `Message(..., queue = true)`.
-    pub fn message_q(&mut self, code: i32, data: &[PktData], length: i32, tag: i32, rid: u32) -> Option<PktId> {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `MessageVendorDigest(..., queue = true)`.
-    pub fn message_vendor_digest_q(&mut self, code: i32, data: &[PktData], length: i32, tag: i32, rid: u32, vend_data: u64, digest: bool) -> Option<PktId> {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `MemWriteDigest(..., queue = true)`.
-    pub fn mem_write_digest_q(&mut self, addr: u64, data: &[PktData], length: i32, tag: i32, rid: u32, digest: bool) -> Option<PktId> {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `PartCompletionDelay(..., queue = true)`.
-    pub fn part_completion_delay_q(&mut self, addr: u64, data: &[PktData], status: i32, fbe: i32, lbe: i32, rlength: i32, length: i32, tag: i32, cid: u32, rid: u32, digest: bool, delay: bool) -> Option<PktId> {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `PartCompletionLockDelay(..., queue = true)`.
-    pub fn part_completion_lock_delay_q(&mut self, addr: u64, data: &[PktData], status: i32, fbe: i32, lbe: i32, rlength: i32, length: i32, tag: i32, cid: u32, rid: u32, lock: bool, digest: bool, delay: bool) -> Option<PktId> {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `FlitStreamAck` (queue-only).
-    pub fn flit_stream_ack_q(&mut self, seq: i32) {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `FlitStreamReplayFrom` (queue-only).
-    pub fn flit_stream_replay_from_q(&mut self, last_good: i32) {
-        todo!("E1")
-    }
-    /// CONTRACT(E1): `FlitStreamSendAckNak` (queue-only).
-    pub fn flit_stream_send_ack_nak_q(&mut self, replay_cmd: i32, last_seq: i32) {
-        todo!("E1")
-    }
-}
-
-// CONTRACT(E3): displink.c's process-global display format strings (`fmterrstr`, `fmtnormstr`, set by `ConfigDispFormat`),
-// which PORTING.md section 6 makes per-node `Engine` state owned by group E3. Neither `Engine` nor `displink::DispState` has
-// them yet; E3 replaces these accessors with its fields at the merge.
-impl Engine {
-    /// CONTRACT(E3): C `fmterrstr`.
+    /// C `fmterrstr`.
     pub(crate) fn fmterrstr(&self) -> &str {
-        todo!("E3")
+        &self.displink_x.fmterrstr
     }
-    /// CONTRACT(E3): C `fmtnormstr`.
+    /// C `fmtnormstr`.
     pub(crate) fn fmtnormstr(&self) -> &str {
-        todo!("E3")
+        &self.displink_x.fmtnormstr
     }
 }
 

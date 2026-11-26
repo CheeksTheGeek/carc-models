@@ -425,7 +425,6 @@ impl Engine {
 
         // We need to send an update if not both header and data infinite, if there's been a change in consumed credits and if
         // no header space left or data space less than max payload size (or equal 0 for non-posted).
-        let send_p_null = self.send_p.is_none();
 
         // Non-posted
         let f = &self.flwcntl;
@@ -434,7 +433,7 @@ impl Engine {
             if (f.consumed_hdr_updated[0][t] != 0 && f.advertised_hdr_credits[0][t].wrapping_sub(f.rx_hdr_credits[0][t]) == 0)
                 || (f.consumed_data_updated[0][t] != 0
                     && f.advertised_data_credits[0][t].wrapping_sub(f.rx_data_credits[0][t]) == 0)
-                || ((f.consumed_hdr_updated[0][t] != 0 || f.consumed_data_updated[0][t] != 0) && send_p_null)
+                || ((f.consumed_hdr_updated[0][t] != 0 || f.consumed_data_updated[0][t] != 0) && self.send_p.is_none())
                 || fc_timeout[t]
             {
                 self.update_fc_send(c::DL_UPDATEFC_NP as i32, t);
@@ -449,7 +448,7 @@ impl Engine {
                 || (f.consumed_data_updated[0][t] != 0
                     && f.advertised_data_credits[0][t].wrapping_sub(f.rx_data_credits[0][t])
                         < c::DEFAULT_MAX_PAYLOAD_SIZE as u32)
-                || ((f.consumed_hdr_updated[0][t] != 0 || f.consumed_data_updated[0][t] != 0) && send_p_null)
+                || ((f.consumed_hdr_updated[0][t] != 0 || f.consumed_data_updated[0][t] != 0) && self.send_p.is_none())
                 || fc_timeout[t]
             {
                 self.update_fc_send(c::DL_UPDATEFC_CPL as i32, t);
@@ -464,7 +463,7 @@ impl Engine {
                 || (f.consumed_data_updated[0][t] != 0
                     && f.advertised_data_credits[0][t].wrapping_sub(f.rx_data_credits[0][t])
                         < c::DEFAULT_MAX_PAYLOAD_SIZE as u32)
-                || ((f.consumed_hdr_updated[0][t] != 0 || f.consumed_data_updated[0][t] != 0) && send_p_null)
+                || ((f.consumed_hdr_updated[0][t] != 0 || f.consumed_data_updated[0][t] != 0) && self.send_p.is_none())
                 || fc_timeout[t]
             {
                 self.update_fc_send(c::DL_UPDATEFC_P as i32, t);

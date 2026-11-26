@@ -20,7 +20,7 @@ scen=("$@")
 O=$OUT/oracle
 if [ ! -d $O/pcievhost-oracle ]; then
   mkdir -p $O && cp -r /root/lab/pcievhost-oracle /root/lab/vproc $O/
-  (cd $O/pcievhost-oracle && git checkout -q verilog/pcieVHost/pcieVHost.v 2>/dev/null; true)
+  # (keeps the oracle tree's PVH_TRACE patch: it is compiled in only under +define+PVH_TRACE, which only the SiEq runs use)
 fi
 VT=$O/pcievhost-oracle/verilog/test
 

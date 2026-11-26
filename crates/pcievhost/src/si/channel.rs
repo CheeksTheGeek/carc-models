@@ -131,25 +131,42 @@ pub fn si_channel_apply(c: &mut SiChan, tx_wave: &[f64], nsamples: usize, rx_wav
     let h = &c.h;
     let hist = &mut c.hist[lane];
 
+    // ext = [hist[H-1], ..., hist[0], tx[0], ..., tx[n-1]]: input sample idx (C: idx = i - j, negative = carried history
+    // hist[(-idx)-1]) lives at ext[H + idx], which removes the C's per-term branch without changing any term.
     let h = &h[..taps];
-    let tx = &tx_wave[..nsamples];
-    for (i, out) in rx_wave[..nsamples].iter_mut().enumerate() {
-        let mut acc = 0.0f64;
-        // j ascending, as C: the first i+1 taps read this symbol (tx[i], tx[i-1], ...), the rest the carried history
-        // (hist[0], hist[1], ...). Same terms in the same order as the C loop (bit-exact); the slices only hoist the bounds
-        // checks out of the inner loops.
-        let split = if i + 1 < taps { i + 1 } else { taps };
-        for (hj, x) in h[..split].iter().zip(tx[..=i].iter().rev()) {
-            acc += hj * x;
+    let mut ext = vec![0.0f64; hl + nsamples];
+    {
+        for m in 0..hl {
+            ext[m] = hist[hl - 1 - m];
         }
-        if split < taps {
-            // here split = i + 1, so the history index (j - i) - 1 starts at 0
-            let rest = &h[split..];
-            for (hj, x) in rest.iter().zip(hist[..rest.len()].iter()) {
-                acc += hj * x;
+        ext[hl..].copy_from_slice(&tx_wave[..nsamples]);
+        let ext = &ext[..];
+
+        // Each output is the C's sum, j ascending, one term at a time (bit-exact: no reassociation, no fused multiply-add);
+        // BLOCK outputs are computed side by side so their independent add chains overlap (the C, built -O2, gets the same
+        // effect from gcc vectorising across i). rx[i] = sum_j h[j] * ext[H + i - j].
+        const BLOCK: usize = 16;
+        let mut i = 0;
+        while i + BLOCK <= nsamples {
+            let mut acc = [0.0f64; BLOCK];
+            for (j, &hj) in h.iter().enumerate() {
+                let base = hl + i - j; // ext index of output i's term j
+                let xs = &ext[base..base + BLOCK];
+                for k in 0..BLOCK {
+                    acc[k] += hj * xs[k];
+                }
             }
+            rx_wave[i..i + BLOCK].copy_from_slice(&acc);
+            i += BLOCK;
         }
-        *out = acc;
+        while i < nsamples {
+            let mut acc = 0.0f64;
+            for (j, &hj) in h.iter().enumerate() {
+                acc += hj * ext[hl + i - j];
+            }
+            rx_wave[i] = acc;
+            i += 1;
+        }
     }
 
     // Update history: the newest (taps-1) input samples, hist[0] = most recent. In place and in C's order (a short symbol

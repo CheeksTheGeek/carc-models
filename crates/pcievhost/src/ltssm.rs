@@ -835,8 +835,7 @@ impl Engine {
         // Characterised (usercodeModTs, PVH_DBG print of the C `ts` before ModTsEncode): in the oracle build `train_ctl` is 0
         // on both nodes and `rate_id` equals the node number (node 0 -> 0, node 1 -> 1, constant over all 72 calls), i.e. the
         // slot holds this function's stale `node` argument from an earlier frame.
-        let mut ts = ModTs::default();
-        ts.rate_id = self.ltssm_node() as i32;
+        let mut ts = ModTs { rate_id: self.ltssm_node(), ..ModTs::default() };
         let mut rxts = ModTs::default();
         let mut sym = [0i32; TS_LENGTH];
 

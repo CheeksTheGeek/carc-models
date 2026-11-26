@@ -3,6 +3,8 @@
 //! `/root/lab/pcievhost` (gen6-si). See `PLAN.md` (why, gates) and `PORTING.md` (rules every module follows).
 //! Module per C file; `// C: <file>:<function>` marks the C function each Rust function ports.
 #![allow(clippy::too_many_arguments)]
+// The port keeps the C's shape (PORTING.md section 3): indexed loops and explicit range comparisons stay as the C wrote them.
+#![allow(clippy::needless_range_loop, clippy::manual_range_contains)]
 
 pub mod consts;
 pub mod types;

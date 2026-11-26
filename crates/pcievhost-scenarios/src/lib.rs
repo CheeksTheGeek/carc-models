@@ -2,6 +2,9 @@
 //! The scenario programs: what `VUserMain0`/`VUserMain1` of each `verilog/test/usercode*` directory do, as `async` Rust
 //! programs of the Rust pcieVhost. `program(name, node)` is what the Carcilator glue calls at `pvh_init`.
 
+// The scenario ports keep the C's shape (PORTING.md section 7): indexed loops, `x % n != 0`, explicit range comparisons.
+#![allow(clippy::needless_range_loop, clippy::manual_is_multiple_of, clippy::manual_range_contains)]
+
 use pcievhost::exec::Port;
 use std::future::Future;
 use std::pin::Pin;

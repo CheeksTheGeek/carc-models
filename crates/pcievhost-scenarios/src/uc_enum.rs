@@ -197,7 +197,7 @@ pub async fn host(port: Port, node: u32) {
     next_tag(&mut tag);
 
     // BAR2/3
-    let bar64: u64 = 0x7fff_8a60_0000_000;
+    let bar64: u64 = 0x07ff_f8a6_0000_0000; // C: 0x7fff8a600000000ULL
     baraddr[2] = (bar64 & 0xffff_ffff) as u32;
     baraddr[3] = ((bar64 >> 32) & 0xffff_ffff) as u32;
 

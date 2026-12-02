@@ -444,6 +444,9 @@ pub struct Checker {
     /// The Deferred bit of the header packet being judged, and the sequence number of the last IN data packet of each endpoint (`U3-S7`).
     pkt_df: bool,
     in_last: [Option<u8>; 16],
+    /// IN requests of other devices (a hub below the link: the host asks two devices at once, README 7.49) that the single per-endpoint expectation `in_expect` was taken over from: (address, endpoint, sequence number).
+    in_stash: Vec<(u8, u8, u8)>,
+    in_req_addr: [u8; 16],
     bh_pend: Vec<BhPend>,
     pub(crate) pm2: crate::pm2::Pm2,
     neg: [NegDir; 2],
@@ -554,7 +557,7 @@ fn ps_of(t: u64, tick_ps: u64) -> u64 {
 impl Checker {
     pub fn new(cfg: CheckCfg) -> Checker {
         let (g, x2) = (cfg.gen2, cfg.x2);
-        Checker { hub_ev: Vec::new(), ep_addr: [0; 16], pm2: Default::default(), neg: [NegDir::default(), NegDir::default()], negotiated: None, negotiated_x2: false, applied: false, cfg, v: Vec::new(), d: [Dir::new(g, x2), Dir::new(g, x2)], ux: None, silent_after: None, lpma_t: None, func_wake_en: false, cfg_get: None, ux_en: [false; 2], post_reset: false, allowed_addr: Vec::new(), sp: [Sps::Disabled; 16], so: [Spo::Disabled; 16], so_q: Default::default(), so_last_seq: [0; 16], iso_open: [None; 16], iso_ack: [None; 16], iso_out_open: [None; 16], iso_pinged: [false; 16], ping_pend: Default::default(), in_fc: [false; 16], warm: None, warm_echo: None, warm_echo_end: None, exit_t10: None, now: 0, symbols: [0; 2], attempts: [0; 2], u0_entries: 0, hp: [0; 2], max_seq: [0; 2], lcrd2: [0; 2], next_adv: 0, poll0: [None; 2], poll_last: [None; 2], poll_flagged: [false; 2], poll_done: [None; 2], ldm_prev: None, ldm_open: None, comp: CompSt { cp9_1: Cp9::with_seed(crate::gen2::SEED_LANE1), ..CompSt::default() }, lb_seen: false, lb_m: 0, g2l: Default::default(), bert: [BertDir::default(), BertDir::default()], lb_exit: None, bcnt_seen: 0, berc_seen: 0, bh_pend: Vec::new(), pkt_df: false, in_last: [None; 16] }
+        Checker { hub_ev: Vec::new(), ep_addr: [0; 16], pm2: Default::default(), neg: [NegDir::default(), NegDir::default()], negotiated: None, negotiated_x2: false, applied: false, cfg, v: Vec::new(), d: [Dir::new(g, x2), Dir::new(g, x2)], ux: None, silent_after: None, lpma_t: None, func_wake_en: false, cfg_get: None, ux_en: [false; 2], post_reset: false, allowed_addr: Vec::new(), sp: [Sps::Disabled; 16], so: [Spo::Disabled; 16], so_q: Default::default(), so_last_seq: [0; 16], iso_open: [None; 16], iso_ack: [None; 16], iso_out_open: [None; 16], iso_pinged: [false; 16], ping_pend: Default::default(), in_fc: [false; 16], warm: None, warm_echo: None, warm_echo_end: None, exit_t10: None, now: 0, symbols: [0; 2], attempts: [0; 2], u0_entries: 0, hp: [0; 2], max_seq: [0; 2], lcrd2: [0; 2], next_adv: 0, poll0: [None; 2], poll_last: [None; 2], poll_flagged: [false; 2], poll_done: [None; 2], ldm_prev: None, ldm_open: None, comp: CompSt { cp9_1: Cp9::with_seed(crate::gen2::SEED_LANE1), ..CompSt::default() }, lb_seen: false, lb_m: 0, g2l: Default::default(), bert: [BertDir::default(), BertDir::default()], lb_exit: None, bcnt_seen: 0, berc_seen: 0, bh_pend: Vec::new(), pkt_df: false, in_last: [None; 16], in_stash: Vec::new(), in_req_addr: [0; 16] }
     }
 
     pub fn rule_set(&self) -> Vec<&'static str> {
@@ -2660,6 +2663,12 @@ impl Checker {
                     // an ACK(Deferred) of a stream (DF set by a hub) is not answered by a data packet: the device proposes a stream again with an ERDY (8.12.1.4.2.4)
                     if t.sub == SUB_ACK && t.nump > 0 && !self.pkt_df {
                         if self.cfg.iso_eps >> e & 1 == 0 {
+                            // a request for another device while the one before is unanswered: that one waits in the stash (the answers may come in either order)
+                            if self.d[0].in_expect[e].is_some() && self.in_req_addr[e] != t.addr && self.d[0].in_left[e] == 1 {
+                                let (a, q) = (self.in_req_addr[e], self.d[0].in_expect[e].unwrap_or(0));
+                                self.in_stash.push((a, e as u8, q));
+                            }
+                            self.in_req_addr[e] = t.addr;
                             self.d[0].in_expect[e] = Some(t.seq);
                             self.d[0].in_left[e] = t.nump;
                         }
@@ -2771,14 +2780,19 @@ impl Checker {
                         self.respond(t0, SUB_ACK + 100);
                         return;
                     }
-                    match self.d[0].in_expect[e] {
-                        Some(x) if x == d.seq => {}
-                        Some(x) => self.flag(Rule::DataSeq, t0, format!("IN data packet seq {} on ep {e}, requested {x}", d.seq)),
-                        None => self.flag(Rule::DataSeq, t0, format!("IN data packet seq {} on ep {e} without a request", d.seq)),
+                    let stashed = if self.in_req_addr[e] != d.addr { self.in_stash.iter().position(|s| s.0 == d.addr && s.1 == e as u8 && s.2 == d.seq) } else { None };
+                    if let Some(i) = stashed {
+                        self.in_stash.remove(i);
+                    } else {
+                        match self.d[0].in_expect[e] {
+                            Some(x) if x == d.seq => {}
+                            Some(x) => self.flag(Rule::DataSeq, t0, format!("IN data packet seq {} on ep {e}, requested {x}", d.seq)),
+                            None => self.flag(Rule::DataSeq, t0, format!("IN data packet seq {} on ep {e} without a request", d.seq)),
+                        }
+                        // a burst of NumP packets answers one ACK TP: the next packet is expected until NumP were received
+                        self.d[0].in_left[e] = self.d[0].in_left[e].saturating_sub(1);
+                        self.d[0].in_expect[e] = if self.d[0].in_left[e] > 0 { Some((d.seq + 1) & 31) } else { None };
                     }
-                    // a burst of NumP packets answers one ACK TP: the next packet is expected until NumP were received
-                    self.d[0].in_left[e] = self.d[0].in_left[e].saturating_sub(1);
-                    self.d[0].in_expect[e] = if self.d[0].in_left[e] > 0 { Some((d.seq + 1) & 31) } else { None };
                     self.respond(t0, SUB_ACK + 100);
                     self.d[1].reqs.push_back(Req { t1, start: t0 });
                 }

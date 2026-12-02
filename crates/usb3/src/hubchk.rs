@@ -223,7 +223,9 @@ fn same(a: &[u32; 3], b: &[u32; 3]) -> bool {
     if ty(a) == TYPE_DP || (ty(a) == TYPE_TP && a[1] & 15 == crate::hdr::SUB_ACK as u32) {
         m &= !0x7000;
     }
-    a[0] == b[0] && a[1] & m == b[1] & m && a[2] == b[2]
+    // 10.8.7: the Arbitration Weight field (DWORD 0 bits 20:5) of an upstream data packet header is set by a SuperSpeedPlus hub
+    let m0 = if ty(a) == TYPE_DP { !(0xffff_u32 << 5) } else { !0 };
+    a[0] & m0 == b[0] & m0 && a[1] & m == b[1] & m && a[2] == b[2]
 }
 
 fn ty(dw: &[u32; 3]) -> u32 {

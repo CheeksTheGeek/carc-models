@@ -9,7 +9,7 @@ read by the Rust side with Init::param_int). Port names are exactly the ones the
 """
 import argparse
 
-PARAMS = {'HUBT': 0, 'HUBUX': 0, 'NDP': 1, 'DEV2': 0, 'ADDR': 5, 'SEED': 1, 'TSEQ_SETS': 65536, 'QUIET': 6000000, 'UX': 1, 'PM': 0, 'WARM': 0, 'ISO': 0, 'NEG': 0, 'HCAP2': 1, 'HX2': 0, 'FB': 0, 'LANES': 1, 'POLL_TO': 180000000, 'ACT_TO': 6000000, 'LOOP': 0, 'LOOPM': 0, 'HUBR': 0, 'BHASSOC': 0, 'SINB': 0, 'HUB': 0}
+PARAMS = {'HUBT': 0, 'HUBUX': 0, 'NDP': 1, 'DEV2': 0, 'ADDR': 5, 'SEED': 1, 'TSEQ_SETS': 65536, 'QUIET': 6000000, 'UX': 1, 'PM': 0, 'WARM': 0, 'ISO': 0, 'NEG': 0, 'HCAP2': 1, 'HX2': 0, 'FB': 0, 'LANES': 1, 'POLL_TO': 180000000, 'ACT_TO': 6000000, 'LOOP': 0, 'LOOPM': 0, 'HUBR': 0, 'BHASSOC': 0, 'SINB': 0, 'HUB': 0, 'HUBG2': 0, 'LNK2': 0}
 
 # (direction, name, width): MAC to PHY are inputs of the foreign module, PHY to MAC outputs
 NLINKS = 6
@@ -25,11 +25,21 @@ PORTS = [
     ('input', 'rx_termination1', 1), ('input', 'rx_polarity1', 1), ('input', 'tx_start_block1', 1), ('input', 'tx_sync_header1', 4),
     ('output', 'phy_status1', 1), ('output', 'rx_valid1', 1), ('output', 'rx_data1', 8), ('output', 'rx_data_k1', 1), ('output', 'rx_elec_idle1', 1), ('output', 'rx_status1', 3),
     ('output', 'rx_start_block1', 1), ('output', 'rx_sync_header1', 4), ('output', 'rx_data_valid1', 1),
-    # the links below the RTL hubs (README 7.43, 7.47): link i is the hub downstream port (d<i>_) and what is behind it (v<i>_, a device or the next hub's upstream port): two more PHYs (lane 0, 5 GT/s) inside the foreign module
+    # the links below the RTL hubs (README 7.43, 7.47, 7.49): link i is the hub downstream port (d<i>_) and what is behind it (v<i>_, a device or the next hub's upstream port): two more PHYs inside the foreign module
+    # (lane 0 with the 10 GT/s block pins, and lane 1 of a link of LNK2), the enable of the link (`l<i>_cen`, from the testbench: the same signal clocks the RTL ports of the link) and its rate flag (`l<i>_g2`)
     *[(('input' if d == 'MAC' else 'output'), f'{pre}{i}_' + n, w) for i in range(NLINKS) for pre in ('d', 'v') for (d, n, w) in [
         ('MAC', 'reset_n', 1), ('MAC', 'power_down', 4), ('MAC', 'tx_data', 8), ('MAC', 'tx_data_k', 1), ('MAC', 'tx_elec_idle', 1), ('MAC', 'tx_detect_rx', 1),
         ('MAC', 'rx_termination', 1), ('MAC', 'rx_polarity', 1), ('MAC', 'rate', 4),
-        ('PHY', 'phy_status', 1), ('PHY', 'rx_valid', 1), ('PHY', 'rx_data', 8), ('PHY', 'rx_data_k', 1), ('PHY', 'rx_elec_idle', 1), ('PHY', 'rx_status', 3)]],
+        ('MAC', 'tx_start_block', 1), ('MAC', 'tx_sync_header', 4), ('MAC', 'tx_data_valid', 1), ('MAC', 'tx_ones_zeros', 1),
+        ('PHY', 'phy_status', 1), ('PHY', 'rx_valid', 1), ('PHY', 'rx_data', 8), ('PHY', 'rx_data_k', 1), ('PHY', 'rx_elec_idle', 1), ('PHY', 'rx_status', 3),
+        ('PHY', 'rx_start_block', 1), ('PHY', 'rx_sync_header', 4), ('PHY', 'rx_data_valid', 1),
+        ('MAC', 'power_down1', 4), ('MAC', 'tx_data1', 8), ('MAC', 'tx_data_k1', 1), ('MAC', 'tx_elec_idle1', 1), ('MAC', 'tx_detect_rx1', 1),
+        ('MAC', 'rx_termination1', 1), ('MAC', 'rx_polarity1', 1), ('MAC', 'tx_start_block1', 1), ('MAC', 'tx_sync_header1', 4),
+        ('PHY', 'phy_status1', 1), ('PHY', 'rx_valid1', 1), ('PHY', 'rx_data1', 8), ('PHY', 'rx_data_k1', 1), ('PHY', 'rx_elec_idle1', 1), ('PHY', 'rx_status1', 3),
+        ('PHY', 'rx_start_block1', 1), ('PHY', 'rx_sync_header1', 4), ('PHY', 'rx_data_valid1', 1)]],
+    *[(d, f'l{i}_{n}', 1) for i in range(NLINKS) for (d, n) in [('input', 'cen'), ('output', 'g2')]],
+    # the enable of the PHY of the host link (HUBG2: the edge is on the grid of the rate the host PHY runs at; otherwise 1)
+    ('input', 'cen_h', 1),
     # model only: the PHY's effective signalling rate (the testbench's PCLK generator follows it: 825 ps at 10 GT/s, 2000 ps at 5 GT/s)
     ('output', 'phy_g2', 1),
 ]

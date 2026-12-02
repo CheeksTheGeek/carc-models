@@ -12,6 +12,10 @@
 //   +USB3_SIZES=a,b  bulk loopback sizes   +USB3_SEED=n   +USB3_QUIET   +USB3_NOUX   +USB3_SETTLE=n
 // Output: "USB3 E2E PASS" or "USB3 E2E FAIL ..." (printed by the foreign module, which then calls $finish), "USB3 RULES" (the set of violated rule IDs), and a watchdog
 // failure if nothing ends the run.
+//
+// README 7.49 (Gen 2 hubs): with HUBG2 = 1 the clock is a fast common one whose rising edges are the union of the 5 GT/s symbol grid (2000 ps) and the 10 GT/s grid (825 ps); every link has its own
+// enable (cen_h for the host link, cen_l[i] for link i: the grid of the rate the link runs at), the same signal drives the RTL port and the PHY model of that link, so a port advances only on the edges
+// of its own grid. Without HUBG2 the clock is the one PCLK of the host link (2000 ps, 825 ps at 10 GT/s) and every enable is 1.
 `timescale 1ps/1ps
 
 module tb;
@@ -47,6 +51,10 @@ module tb;
   parameter integer NDP       = 1;        // downstream ports of each hub (1..3)
   parameter integer DEV2      = 0;        // a second RTL device behind port 2 of the first hub (needs NDP >= 2)
   parameter integer HUBF      = 0;        // the hub (0-based) that gets +FAULT (the others run without)
+  parameter integer HUBG2     = 0;        // README 7.49: SuperSpeedPlus hubs: the clock is the union of the 5 GT/s and the 10 GT/s grid with an enable per link; needs NEG = 1
+  parameter integer DCAP      = 0;        // HUBG2: capability of the hub downstream ports, two bits per link (link h * NDP + p): 0 Gen 1x1 only, 1 Gen 2x1, 2 Gen 2x2
+  parameter integer DEVCAP    = 0;        // HUBG2: the RTL devices behind the hubs, two bits each (bits 1:0 the one behind the last hub, bits 3:2 DEV2): 0 a SuperSpeed (Gen 1x1) device, 1 Gen 2x1, 2 Gen 2x2, 3 SuperSpeedPlus Gen 1x1
+  parameter integer LNK2      = 0;        // HUBG2: bit i set: the PHYs of link i have two lanes
   parameter integer SINB      = 0;        // host program: multi-packet bulk IN streams (bursts, Burst End, retry, ACK(Deferred)); the RTL needs no parameter (vendor request 55h)
   parameter integer LOOPM     = 0;        // RTL: loopback master (the Loopback bit in its Polling.Configuration TS2, BERT program at Gen 1x1); the host is the slave
   parameter integer LOOP_SKP  = 0;         // RTL: Gen 1x1 loopback slave adds / removes SKP ordered sets (1 add, 2 remove, 3 alternate)
@@ -63,10 +71,43 @@ module tb;
   // +PCLK_FIXED (fault run for U3-N7): PCLK stays at 2000 ps although the PHY runs at 10 GT/s, so the symbols leave the PHY at the wrong pitch
   logic pclk_fixed;
   initial pclk_fixed = $test$plusargs("PCLK_FIXED");
-  always begin
-    #((phy_g2 && !pclk_fixed) ? 412 : 1000) pclk = 1'b1;
-    #((phy_g2 && !pclk_fixed) ? 413 : 1000) pclk = 1'b0;
-  end
+
+  // the time base of the hubs (ps at the edge) and the enables
+  logic [63:0] tb_ps = 64'd0;
+  logic        cen_g1 = 1'b1, cen_g2 = 1'b1;     // HUBG2: the edge is on the 5 GT/s grid / on the 10 GT/s grid
+  localparam integer NL = 6;
+  wire [NL-1:0] l_g2;                            // per link: the PHYs of the link run at 10 GT/s (outputs of the foreign module)
+  wire          cen_h;
+  wire [NL-1:0] cen_l;
+  generate if (HUBG2 == 0) begin : g_clk
+    always begin
+      #((phy_g2 && !pclk_fixed) ? 412 : 1000) pclk = 1'b1;
+      #((phy_g2 && !pclk_fixed) ? 413 : 1000) pclk = 1'b0;
+    end
+    always @(posedge pclk) tb_ps <= $time;
+    assign cen_h = 1'b1;
+    assign cen_l = {NL{1'b1}};
+  end else begin : g_uclk
+    // the union of the two symbol grids (1000 + 2000 k and 1000 + 825 k): a pulse of 5 ps on every grid point, the enables are set 10 ps before it, so the grids that coincide give one edge with both
+    longint n1, n2, tn;
+    initial begin
+      n1 = 1000; n2 = 1000;
+      forever begin
+        tn = (n1 < n2) ? n1 : n2;
+        #(tn - 10 - $time);
+        cen_g1 = (tn == n1); cen_g2 = (tn == n2); tb_ps = tn;
+        #10 pclk = 1'b1;
+        #5  pclk = 1'b0;
+        if (tn == n1) n1 = n1 + 2000;
+        if (tn == n2) n2 = n2 + 825;
+      end
+    end
+    assign cen_h = phy_g2 ? cen_g2 : cen_g1;
+    genvar gc;
+    for (gc = 0; gc < NL; gc = gc + 1) begin : g_cen
+      assign cen_l[gc] = l_g2[gc] ? cen_g2 : cen_g1;
+    end
+  end endgenerate
 
   logic [6:0] fault;
   integer fv;
@@ -104,21 +145,52 @@ module tb;
   wire [2:0] rx_status1;
 
   // PIPE of the hub downstream ports (d_) and of what is behind them (v_: a device or the next hub's upstream port): one entry per link, link h * NDP + p is port p (0-based) of hub h; the foreign module carries the
-  // two PHYs of every link, the wire between them and the checkers (lane 0, 5 GT/s)
-  localparam integer NL = 6;
+  // two PHYs of every link, the wire between them and the checkers (lane 0 and, for a link of LNK2, lane 1; 5 GT/s, with HUBG2 10 GT/s too)
   wire [NL-1:0]   d_reset_n, d_tx_data_k, d_tx_elec_idle, d_tx_detect_rx, d_rx_termination, d_rx_polarity, d_phy_status, d_rx_valid, d_rx_data_k, d_rx_elec_idle;
   wire [4*NL-1:0] d_power_down, d_rate;
   wire [8*NL-1:0] d_tx_data, d_rx_data;
   wire [3*NL-1:0] d_rx_status;
+  wire [NL-1:0]   d_tx_start_block, d_tx_data_valid, d_tx_ones_zeros, d_rx_start_block, d_rx_data_valid;
+  wire [4*NL-1:0] d_tx_sync_header, d_rx_sync_header;
+  wire [NL-1:0]   d_tx_data_k1, d_tx_elec_idle1, d_tx_detect_rx1, d_rx_termination1, d_rx_polarity1, d_phy_status1, d_rx_valid1, d_rx_data_k1, d_rx_elec_idle1, d_tx_start_block1, d_rx_start_block1, d_rx_data_valid1;
+  wire [4*NL-1:0] d_power_down1, d_tx_sync_header1, d_rx_sync_header1;
+  wire [8*NL-1:0] d_tx_data1, d_rx_data1;
+  wire [3*NL-1:0] d_rx_status1;
   wire [NL-1:0]   v_reset_n, v_tx_data_k, v_tx_elec_idle, v_tx_detect_rx, v_rx_termination, v_rx_polarity, v_phy_status, v_rx_valid, v_rx_data_k, v_rx_elec_idle;
   wire [4*NL-1:0] v_power_down, v_rate;
   wire [8*NL-1:0] v_tx_data, v_rx_data;
   wire [3*NL-1:0] v_rx_status;
-  wire [NL-1:0]   vz_sb, vz_dv, vz_oz;
-  wire [4*NL-1:0] vz_sh;
+  wire [NL-1:0]   v_tx_start_block, v_tx_data_valid, v_tx_ones_zeros, v_rx_start_block, v_rx_data_valid;
+  wire [4*NL-1:0] v_tx_sync_header, v_rx_sync_header;
+  wire [NL-1:0]   v_tx_data_k1, v_tx_elec_idle1, v_tx_detect_rx1, v_rx_termination1, v_rx_polarity1, v_phy_status1, v_rx_valid1, v_rx_data_k1, v_rx_elec_idle1, v_tx_start_block1, v_rx_start_block1, v_rx_data_valid1;
+  wire [4*NL-1:0] v_power_down1, v_tx_sync_header1, v_rx_sync_header1;
+  wire [8*NL-1:0] v_tx_data1, v_rx_data1;
+  wire [3*NL-1:0] v_rx_status1;
 
-  usb3_pipe_host #(.ADDR(5), .SEED(1), .TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .UX(UX), .PM(PM), .WARM(WARM), .ISO(ISO), .NEG((HNEG < 0) ? NEG : HNEG), .HCAP2(HCAP2), .HX2(HX2), .FB(FB), .LANES(LANES), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .LOOP(LOOP), .LOOPM(LOOPM), .SINB(SINB), .HUBR(HUBR), .NDP(NDP), .DEV2(DEV2), .HUBUX(HUBUX), .HUBT(HUBT), .BHASSOC(BHASSOC), .HUB(HUB)) host (
-    .pclk(pclk), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
+  // the pins of link `i` (both PHYs, lane 0 and lane 1, the enable and the rate flag)
+`define LNKPINS(i) \
+  .d``i``_reset_n(d_reset_n[i]), .d``i``_power_down(d_power_down[4*i +: 4]), .d``i``_tx_data(d_tx_data[8*i +: 8]), .d``i``_tx_data_k(d_tx_data_k[i]), .d``i``_tx_elec_idle(d_tx_elec_idle[i]), .d``i``_tx_detect_rx(d_tx_detect_rx[i]), \
+  .d``i``_rx_termination(d_rx_termination[i]), .d``i``_rx_polarity(d_rx_polarity[i]), .d``i``_rate(d_rate[4*i +: 4]), \
+  .d``i``_tx_start_block(d_tx_start_block[i]), .d``i``_tx_sync_header(d_tx_sync_header[4*i +: 4]), .d``i``_tx_data_valid(d_tx_data_valid[i]), .d``i``_tx_ones_zeros(d_tx_ones_zeros[i]), \
+  .d``i``_phy_status(d_phy_status[i]), .d``i``_rx_valid(d_rx_valid[i]), .d``i``_rx_data(d_rx_data[8*i +: 8]), .d``i``_rx_data_k(d_rx_data_k[i]), .d``i``_rx_elec_idle(d_rx_elec_idle[i]), .d``i``_rx_status(d_rx_status[3*i +: 3]), \
+  .d``i``_rx_start_block(d_rx_start_block[i]), .d``i``_rx_sync_header(d_rx_sync_header[4*i +: 4]), .d``i``_rx_data_valid(d_rx_data_valid[i]), \
+  .d``i``_power_down1(d_power_down1[4*i +: 4]), .d``i``_tx_data1(d_tx_data1[8*i +: 8]), .d``i``_tx_data_k1(d_tx_data_k1[i]), .d``i``_tx_elec_idle1(d_tx_elec_idle1[i]), .d``i``_tx_detect_rx1(d_tx_detect_rx1[i]), \
+  .d``i``_rx_termination1(d_rx_termination1[i]), .d``i``_rx_polarity1(d_rx_polarity1[i]), .d``i``_tx_start_block1(d_tx_start_block1[i]), .d``i``_tx_sync_header1(d_tx_sync_header1[4*i +: 4]), \
+  .d``i``_phy_status1(d_phy_status1[i]), .d``i``_rx_valid1(d_rx_valid1[i]), .d``i``_rx_data1(d_rx_data1[8*i +: 8]), .d``i``_rx_data_k1(d_rx_data_k1[i]), .d``i``_rx_elec_idle1(d_rx_elec_idle1[i]), .d``i``_rx_status1(d_rx_status1[3*i +: 3]), \
+  .d``i``_rx_start_block1(d_rx_start_block1[i]), .d``i``_rx_sync_header1(d_rx_sync_header1[4*i +: 4]), .d``i``_rx_data_valid1(d_rx_data_valid1[i]), \
+  .v``i``_reset_n(v_reset_n[i]), .v``i``_power_down(v_power_down[4*i +: 4]), .v``i``_tx_data(v_tx_data[8*i +: 8]), .v``i``_tx_data_k(v_tx_data_k[i]), .v``i``_tx_elec_idle(v_tx_elec_idle[i]), .v``i``_tx_detect_rx(v_tx_detect_rx[i]), \
+  .v``i``_rx_termination(v_rx_termination[i]), .v``i``_rx_polarity(v_rx_polarity[i]), .v``i``_rate(v_rate[4*i +: 4]), \
+  .v``i``_tx_start_block(v_tx_start_block[i]), .v``i``_tx_sync_header(v_tx_sync_header[4*i +: 4]), .v``i``_tx_data_valid(v_tx_data_valid[i]), .v``i``_tx_ones_zeros(v_tx_ones_zeros[i]), \
+  .v``i``_phy_status(v_phy_status[i]), .v``i``_rx_valid(v_rx_valid[i]), .v``i``_rx_data(v_rx_data[8*i +: 8]), .v``i``_rx_data_k(v_rx_data_k[i]), .v``i``_rx_elec_idle(v_rx_elec_idle[i]), .v``i``_rx_status(v_rx_status[3*i +: 3]), \
+  .v``i``_rx_start_block(v_rx_start_block[i]), .v``i``_rx_sync_header(v_rx_sync_header[4*i +: 4]), .v``i``_rx_data_valid(v_rx_data_valid[i]), \
+  .v``i``_power_down1(v_power_down1[4*i +: 4]), .v``i``_tx_data1(v_tx_data1[8*i +: 8]), .v``i``_tx_data_k1(v_tx_data_k1[i]), .v``i``_tx_elec_idle1(v_tx_elec_idle1[i]), .v``i``_tx_detect_rx1(v_tx_detect_rx1[i]), \
+  .v``i``_rx_termination1(v_rx_termination1[i]), .v``i``_rx_polarity1(v_rx_polarity1[i]), .v``i``_tx_start_block1(v_tx_start_block1[i]), .v``i``_tx_sync_header1(v_tx_sync_header1[4*i +: 4]), \
+  .v``i``_phy_status1(v_phy_status1[i]), .v``i``_rx_valid1(v_rx_valid1[i]), .v``i``_rx_data1(v_rx_data1[8*i +: 8]), .v``i``_rx_data_k1(v_rx_data_k1[i]), .v``i``_rx_elec_idle1(v_rx_elec_idle1[i]), .v``i``_rx_status1(v_rx_status1[3*i +: 3]), \
+  .v``i``_rx_start_block1(v_rx_start_block1[i]), .v``i``_rx_sync_header1(v_rx_sync_header1[4*i +: 4]), .v``i``_rx_data_valid1(v_rx_data_valid1[i]), \
+  .l``i``_cen(cen_l[i]), .l``i``_g2(l_g2[i])
+
+  usb3_pipe_host #(.ADDR(5), .SEED(1), .TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .UX(UX), .PM(PM), .WARM(WARM), .ISO(ISO), .NEG((HNEG < 0) ? NEG : HNEG), .HCAP2(HCAP2), .HX2(HX2), .FB(FB), .LANES(LANES), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .LOOP(LOOP), .LOOPM(LOOPM), .SINB(SINB), .HUBR(HUBR), .NDP(NDP), .DEV2(DEV2), .HUBUX(HUBUX), .HUBT(HUBT), .BHASSOC(BHASSOC), .HUB(HUB), .HUBG2(HUBG2), .LNK2(LNK2)) host (
+    .pclk(pclk), .cen_h(cen_h), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
     .tx_detect_rx(tx_detect_rx), .rx_termination(rx_termination), .rx_polarity(rx_polarity),
     .rate(rate), .tx_start_block(tx_start_block), .tx_sync_header(tx_sync_header), .tx_data_valid(tx_data_valid), .tx_ones_zeros(tx_ones_zeros),
     .phy_status(phy_status), .rx_valid(rx_valid), .rx_data(rx_data), .rx_data_k(rx_data_k), .rx_elec_idle(rx_elec_idle), .rx_status(rx_status),
@@ -127,42 +199,7 @@ module tb;
     .rx_termination1(rx_termination1), .rx_polarity1(rx_polarity1),
     .phy_status1(phy_status1), .rx_valid1(rx_valid1), .rx_data1(rx_data1), .rx_data_k1(rx_data_k1), .rx_elec_idle1(rx_elec_idle1), .rx_status1(rx_status1),
     .tx_start_block1(tx_start_block1), .tx_sync_header1(tx_sync_header1), .rx_start_block1(rx_start_block1), .rx_sync_header1(rx_sync_header1), .rx_data_valid1(rx_data_valid1),
-.d0_reset_n(d_reset_n[0]), .d0_power_down(d_power_down[0 +: 4]), .d0_tx_data(d_tx_data[0 +: 8]), .d0_tx_data_k(d_tx_data_k[0]), .d0_tx_elec_idle(d_tx_elec_idle[0]), .d0_tx_detect_rx(d_tx_detect_rx[0]),
-    .d0_rx_termination(d_rx_termination[0]), .d0_rx_polarity(d_rx_polarity[0]), .d0_rate(d_rate[0 +: 4]),
-    .d0_phy_status(d_phy_status[0]), .d0_rx_valid(d_rx_valid[0]), .d0_rx_data(d_rx_data[0 +: 8]), .d0_rx_data_k(d_rx_data_k[0]), .d0_rx_elec_idle(d_rx_elec_idle[0]), .d0_rx_status(d_rx_status[0 +: 3]),
-    .v0_reset_n(v_reset_n[0]), .v0_power_down(v_power_down[0 +: 4]), .v0_tx_data(v_tx_data[0 +: 8]), .v0_tx_data_k(v_tx_data_k[0]), .v0_tx_elec_idle(v_tx_elec_idle[0]), .v0_tx_detect_rx(v_tx_detect_rx[0]),
-    .v0_rx_termination(v_rx_termination[0]), .v0_rx_polarity(v_rx_polarity[0]), .v0_rate(v_rate[0 +: 4]),
-    .v0_phy_status(v_phy_status[0]), .v0_rx_valid(v_rx_valid[0]), .v0_rx_data(v_rx_data[0 +: 8]), .v0_rx_data_k(v_rx_data_k[0]), .v0_rx_elec_idle(v_rx_elec_idle[0]), .v0_rx_status(v_rx_status[0 +: 3]),
-    .d1_reset_n(d_reset_n[1]), .d1_power_down(d_power_down[4 +: 4]), .d1_tx_data(d_tx_data[8 +: 8]), .d1_tx_data_k(d_tx_data_k[1]), .d1_tx_elec_idle(d_tx_elec_idle[1]), .d1_tx_detect_rx(d_tx_detect_rx[1]),
-    .d1_rx_termination(d_rx_termination[1]), .d1_rx_polarity(d_rx_polarity[1]), .d1_rate(d_rate[4 +: 4]),
-    .d1_phy_status(d_phy_status[1]), .d1_rx_valid(d_rx_valid[1]), .d1_rx_data(d_rx_data[8 +: 8]), .d1_rx_data_k(d_rx_data_k[1]), .d1_rx_elec_idle(d_rx_elec_idle[1]), .d1_rx_status(d_rx_status[3 +: 3]),
-    .v1_reset_n(v_reset_n[1]), .v1_power_down(v_power_down[4 +: 4]), .v1_tx_data(v_tx_data[8 +: 8]), .v1_tx_data_k(v_tx_data_k[1]), .v1_tx_elec_idle(v_tx_elec_idle[1]), .v1_tx_detect_rx(v_tx_detect_rx[1]),
-    .v1_rx_termination(v_rx_termination[1]), .v1_rx_polarity(v_rx_polarity[1]), .v1_rate(v_rate[4 +: 4]),
-    .v1_phy_status(v_phy_status[1]), .v1_rx_valid(v_rx_valid[1]), .v1_rx_data(v_rx_data[8 +: 8]), .v1_rx_data_k(v_rx_data_k[1]), .v1_rx_elec_idle(v_rx_elec_idle[1]), .v1_rx_status(v_rx_status[3 +: 3]),
-    .d2_reset_n(d_reset_n[2]), .d2_power_down(d_power_down[8 +: 4]), .d2_tx_data(d_tx_data[16 +: 8]), .d2_tx_data_k(d_tx_data_k[2]), .d2_tx_elec_idle(d_tx_elec_idle[2]), .d2_tx_detect_rx(d_tx_detect_rx[2]),
-    .d2_rx_termination(d_rx_termination[2]), .d2_rx_polarity(d_rx_polarity[2]), .d2_rate(d_rate[8 +: 4]),
-    .d2_phy_status(d_phy_status[2]), .d2_rx_valid(d_rx_valid[2]), .d2_rx_data(d_rx_data[16 +: 8]), .d2_rx_data_k(d_rx_data_k[2]), .d2_rx_elec_idle(d_rx_elec_idle[2]), .d2_rx_status(d_rx_status[6 +: 3]),
-    .v2_reset_n(v_reset_n[2]), .v2_power_down(v_power_down[8 +: 4]), .v2_tx_data(v_tx_data[16 +: 8]), .v2_tx_data_k(v_tx_data_k[2]), .v2_tx_elec_idle(v_tx_elec_idle[2]), .v2_tx_detect_rx(v_tx_detect_rx[2]),
-    .v2_rx_termination(v_rx_termination[2]), .v2_rx_polarity(v_rx_polarity[2]), .v2_rate(v_rate[8 +: 4]),
-    .v2_phy_status(v_phy_status[2]), .v2_rx_valid(v_rx_valid[2]), .v2_rx_data(v_rx_data[16 +: 8]), .v2_rx_data_k(v_rx_data_k[2]), .v2_rx_elec_idle(v_rx_elec_idle[2]), .v2_rx_status(v_rx_status[6 +: 3]),
-    .d3_reset_n(d_reset_n[3]), .d3_power_down(d_power_down[12 +: 4]), .d3_tx_data(d_tx_data[24 +: 8]), .d3_tx_data_k(d_tx_data_k[3]), .d3_tx_elec_idle(d_tx_elec_idle[3]), .d3_tx_detect_rx(d_tx_detect_rx[3]),
-    .d3_rx_termination(d_rx_termination[3]), .d3_rx_polarity(d_rx_polarity[3]), .d3_rate(d_rate[12 +: 4]),
-    .d3_phy_status(d_phy_status[3]), .d3_rx_valid(d_rx_valid[3]), .d3_rx_data(d_rx_data[24 +: 8]), .d3_rx_data_k(d_rx_data_k[3]), .d3_rx_elec_idle(d_rx_elec_idle[3]), .d3_rx_status(d_rx_status[9 +: 3]),
-    .v3_reset_n(v_reset_n[3]), .v3_power_down(v_power_down[12 +: 4]), .v3_tx_data(v_tx_data[24 +: 8]), .v3_tx_data_k(v_tx_data_k[3]), .v3_tx_elec_idle(v_tx_elec_idle[3]), .v3_tx_detect_rx(v_tx_detect_rx[3]),
-    .v3_rx_termination(v_rx_termination[3]), .v3_rx_polarity(v_rx_polarity[3]), .v3_rate(v_rate[12 +: 4]),
-    .v3_phy_status(v_phy_status[3]), .v3_rx_valid(v_rx_valid[3]), .v3_rx_data(v_rx_data[24 +: 8]), .v3_rx_data_k(v_rx_data_k[3]), .v3_rx_elec_idle(v_rx_elec_idle[3]), .v3_rx_status(v_rx_status[9 +: 3]),
-    .d4_reset_n(d_reset_n[4]), .d4_power_down(d_power_down[16 +: 4]), .d4_tx_data(d_tx_data[32 +: 8]), .d4_tx_data_k(d_tx_data_k[4]), .d4_tx_elec_idle(d_tx_elec_idle[4]), .d4_tx_detect_rx(d_tx_detect_rx[4]),
-    .d4_rx_termination(d_rx_termination[4]), .d4_rx_polarity(d_rx_polarity[4]), .d4_rate(d_rate[16 +: 4]),
-    .d4_phy_status(d_phy_status[4]), .d4_rx_valid(d_rx_valid[4]), .d4_rx_data(d_rx_data[32 +: 8]), .d4_rx_data_k(d_rx_data_k[4]), .d4_rx_elec_idle(d_rx_elec_idle[4]), .d4_rx_status(d_rx_status[12 +: 3]),
-    .v4_reset_n(v_reset_n[4]), .v4_power_down(v_power_down[16 +: 4]), .v4_tx_data(v_tx_data[32 +: 8]), .v4_tx_data_k(v_tx_data_k[4]), .v4_tx_elec_idle(v_tx_elec_idle[4]), .v4_tx_detect_rx(v_tx_detect_rx[4]),
-    .v4_rx_termination(v_rx_termination[4]), .v4_rx_polarity(v_rx_polarity[4]), .v4_rate(v_rate[16 +: 4]),
-    .v4_phy_status(v_phy_status[4]), .v4_rx_valid(v_rx_valid[4]), .v4_rx_data(v_rx_data[32 +: 8]), .v4_rx_data_k(v_rx_data_k[4]), .v4_rx_elec_idle(v_rx_elec_idle[4]), .v4_rx_status(v_rx_status[12 +: 3]),
-    .d5_reset_n(d_reset_n[5]), .d5_power_down(d_power_down[20 +: 4]), .d5_tx_data(d_tx_data[40 +: 8]), .d5_tx_data_k(d_tx_data_k[5]), .d5_tx_elec_idle(d_tx_elec_idle[5]), .d5_tx_detect_rx(d_tx_detect_rx[5]),
-    .d5_rx_termination(d_rx_termination[5]), .d5_rx_polarity(d_rx_polarity[5]), .d5_rate(d_rate[20 +: 4]),
-    .d5_phy_status(d_phy_status[5]), .d5_rx_valid(d_rx_valid[5]), .d5_rx_data(d_rx_data[40 +: 8]), .d5_rx_data_k(d_rx_data_k[5]), .d5_rx_elec_idle(d_rx_elec_idle[5]), .d5_rx_status(d_rx_status[15 +: 3]),
-    .v5_reset_n(v_reset_n[5]), .v5_power_down(v_power_down[20 +: 4]), .v5_tx_data(v_tx_data[40 +: 8]), .v5_tx_data_k(v_tx_data_k[5]), .v5_tx_elec_idle(v_tx_elec_idle[5]), .v5_tx_detect_rx(v_tx_detect_rx[5]),
-    .v5_rx_termination(v_rx_termination[5]), .v5_rx_polarity(v_rx_polarity[5]), .v5_rate(v_rate[20 +: 4]),
-    .v5_phy_status(v_phy_status[5]), .v5_rx_valid(v_rx_valid[5]), .v5_rx_data(v_rx_data[40 +: 8]), .v5_rx_data_k(v_rx_data_k[5]), .v5_rx_elec_idle(v_rx_elec_idle[5]), .v5_rx_status(v_rx_status[15 +: 3]));
+    `LNKPINS(0), `LNKPINS(1), `LNKPINS(2), `LNKPINS(3), `LNKPINS(4), `LNKPINS(5));
 
 `define HUBTIE .fw_req(), .fw_hdr(), .fw_len(), .fw_df(), .fw_dl(), .fw_depth(), .fw_port(), .fw_avail(), .fw_end(), .fw_err(), .fw_data(), .fw_addr(11'd0), .fw_done(1'b0), .fi_abort(1'b0), .fi_valid(1'b0), .fi_hdr(96'd0), .fi_len(11'd0), .fi_df(1'b0), .fi_dl(1'b0), .fi_depth(3'd0), .fi_wr_en(1'b0), .fi_wr_addr(11'd0), .fi_wr_data(8'd0), .fi_ready(), .hub_conn(8'd0), .hub_en(8'd0), .hub_pen(8'hff), .hub_pls(32'd0), .hub_rdone(8'd0), .hub_hot(1'b0), .hub_go(3'd0), .hub_go_v(1'b0), .hub_wake(1'b0), .itp_v(1'b0), .itp_ts(27'd0), .itp_corr(14'd0), .itp_rxc(32'd0), .itp_o_v(), .itp_o_ts(), .itp_o_corr(), .itp_o_rxc(), .hub_depth_o(), .hub_go_o(), .hub_go_vo(), .rdone_o(), .pls_o(), .conn_o(), .en_o(), .hub_power(), .hub_reset(), .st_o(), .hub_full(8'd0), .fw2_v(), .fw2_hdr(), .fw2_port(), .fw2_df(), .fw2_depth(), .hub_hold(1'b0), .hub_cmd_v(1'b0), .hub_cmd(4'd0), .hub_cmd_d(8'd0), .hub_req_v(), .hub_req_port(), .hub_req_sel(), .hub_req_d(), .ev_o()
 
@@ -176,19 +213,36 @@ module tb;
       end
     end
   endfunction
+  // the v side of link i is a hub's upstream port (not the last hub's: that one has a device behind it): its lane 1 is not connected
+  function automatic integer link_hubv(input integer i);
+    link_hubv = (HUBR != 0 && i % NDP == 0 && i / NDP < HUBR - 1) ? 1 : 0;
+  endfunction
   genvar gl;
   generate for (gl = 0; gl < NL; gl = gl + 1) begin : g_tie
     if (!link_pop(gl)) begin : g_off
       assign v_reset_n[gl] = 1'b0, v_power_down[4*gl +: 4] = 4'd2, v_tx_data[8*gl +: 8] = 8'd0, v_tx_data_k[gl] = 1'b0, v_tx_elec_idle[gl] = 1'b1, v_tx_detect_rx[gl] = 1'b0, v_rx_termination[gl] = 1'b0, v_rx_polarity[gl] = 1'b0, v_rate[4*gl +: 4] = 4'd0;
+      assign v_tx_start_block[gl] = 1'b0, v_tx_sync_header[4*gl +: 4] = 4'd0, v_tx_data_valid[gl] = 1'b1, v_tx_ones_zeros[gl] = 1'b0;
+    end
+    if (!link_pop(gl) || link_hubv(gl)) begin : g_off1
+      assign v_power_down1[4*gl +: 4] = 4'd2, v_tx_data1[8*gl +: 8] = 8'd0, v_tx_data_k1[gl] = 1'b0, v_tx_elec_idle1[gl] = 1'b1, v_tx_detect_rx1[gl] = 1'b0, v_rx_termination1[gl] = 1'b0, v_rx_polarity1[gl] = 1'b0;
+      assign v_tx_start_block1[gl] = 1'b0, v_tx_sync_header1[4*gl +: 4] = 4'd0;
     end
     if (HUBR == 0 || gl >= HUBR * NDP) begin : g_dn
       assign d_reset_n[gl] = 1'b0, d_power_down[4*gl +: 4] = 4'd2, d_tx_data[8*gl +: 8] = 8'd0, d_tx_data_k[gl] = 1'b0, d_tx_elec_idle[gl] = 1'b1, d_tx_detect_rx[gl] = 1'b0, d_rx_termination[gl] = 1'b0, d_rx_polarity[gl] = 1'b0, d_rate[4*gl +: 4] = 4'd0;
+      assign d_tx_start_block[gl] = 1'b0, d_tx_sync_header[4*gl +: 4] = 4'd0, d_tx_data_valid[gl] = 1'b1, d_tx_ones_zeros[gl] = 1'b0;
+      assign d_power_down1[4*gl +: 4] = 4'd2, d_tx_data1[8*gl +: 8] = 8'd0, d_tx_data_k1[gl] = 1'b0, d_tx_elec_idle1[gl] = 1'b1, d_tx_detect_rx1[gl] = 1'b0, d_rx_termination1[gl] = 1'b0, d_rx_polarity1[gl] = 1'b0;
+      assign d_tx_start_block1[gl] = 1'b0, d_tx_sync_header1[4*gl +: 4] = 4'd0;
     end
   end endgenerate
 
+  // the RTL device (or the host's only device) and what is behind the hubs
+  localparam integer DEVE = (HUBR > 0) ? (HUBR - 1) * NDP : 0;            // link of the device behind the last hub
+  localparam integer DCE  = DEVCAP & 3;
+  localparam integer DC2  = (DEVCAP >> 2) & 3;
+
   generate if (HUBR == 0) begin : g_dev
     usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .DEV_PM_IDLE(DEV_PM_IDLE), .DEV_PM_UX(DEV_PM_UX), .ECHO_DELAY(ECHO_DELAY), .DEV_WAKE(DEV_WAKE), .U3_WAKE(U3_WAKE), .WARM_DET(WARM_DET), .NEG(NEG), .CAP2(CAP2), .X2(X2), .FB(FB), .NOTIFY_BURST(NOTIFY_BURST), .ISO_PKTS(ISO_PKTS), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .LOOP_LATE(LOOP_LATE), .LOOP_SKP(LOOP_SKP), .LOOP_M(LOOPM), .BH_ASSOC(BHASSOC), .LDM(LDM), .LDM_GAP(LDM_GAP), .LDM_MAX(LDM_MAX)) dut (
-    .pclk(pclk), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
+    .pclk(pclk), .cen(1'b1), .tb_ps(tb_ps), .cap_lim(1'b1), .spd_o(), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
     .tx_detect_rx(tx_detect_rx), .rx_termination(rx_termination), .rx_polarity(rx_polarity),
     .rate(rate), .tx_start_block(tx_start_block), .tx_sync_header(tx_sync_header), .tx_data_valid(tx_data_valid), .tx_ones_zeros(tx_ones_zeros),
     .phy_status(phy_status), .rx_valid(rx_valid), .rx_data(rx_data), .rx_data_k(rx_data_k), .rx_elec_idle(rx_elec_idle), .rx_status(rx_status),
@@ -204,8 +258,8 @@ module tb;
       localparam integer UL = (h == 0) ? 0 : (h - 1) * NDP;   // the link whose v side is this hub's upstream port (hub 0: the host's PHY)
       wire [31:0] n_down, n_up;
       if (h == 0) begin : g_first
-        usb3_hub #(.NDP(NDP), .TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .WARM(WARM), .LDM(LDM), .LDM_GAP(LDM_GAP)) hubr (
-          .pclk(pclk), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
+        usb3_hub #(.NDP(NDP), .TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .WARM(WARM), .LDM(LDM), .LDM_GAP(LDM_GAP), .NEG(HUBG2), .DCAP(DCAP >> (2 * h * NDP))) hubr (
+          .pclk(pclk), .cen_u(cen_h), .cen_d(cen_l[h*NDP +: NDP]), .tb_ps(tb_ps), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
           .tx_detect_rx(tx_detect_rx), .rx_termination(rx_termination), .rx_polarity(rx_polarity),
           .rate(rate), .tx_start_block(tx_start_block), .tx_sync_header(tx_sync_header), .tx_data_valid(tx_data_valid), .tx_ones_zeros(tx_ones_zeros),
           .phy_status(phy_status), .rx_valid(rx_valid), .rx_data(rx_data), .rx_data_k(rx_data_k), .rx_elec_idle(rx_elec_idle), .rx_status(rx_status),
@@ -214,44 +268,62 @@ module tb;
           .d_tx_elec_idle(d_tx_elec_idle[h*NDP +: NDP]), .d_tx_detect_rx(d_tx_detect_rx[h*NDP +: NDP]), .d_rx_termination(d_rx_termination[h*NDP +: NDP]), .d_rx_polarity(d_rx_polarity[h*NDP +: NDP]),
           .d_rate(d_rate[4*h*NDP +: 4*NDP]), .d_phy_status(d_phy_status[h*NDP +: NDP]), .d_rx_valid(d_rx_valid[h*NDP +: NDP]), .d_rx_data(d_rx_data[8*h*NDP +: 8*NDP]),
           .d_rx_data_k(d_rx_data_k[h*NDP +: NDP]), .d_rx_elec_idle(d_rx_elec_idle[h*NDP +: NDP]), .d_rx_status(d_rx_status[3*h*NDP +: 3*NDP]),
+          .d_tx_start_block(d_tx_start_block[h*NDP +: NDP]), .d_tx_sync_header(d_tx_sync_header[4*h*NDP +: 4*NDP]), .d_tx_data_valid(d_tx_data_valid[h*NDP +: NDP]), .d_tx_ones_zeros(d_tx_ones_zeros[h*NDP +: NDP]),
+          .d_rx_start_block(d_rx_start_block[h*NDP +: NDP]), .d_rx_sync_header(d_rx_sync_header[4*h*NDP +: 4*NDP]), .d_rx_data_valid(d_rx_data_valid[h*NDP +: NDP]),
+          .d_power_down1(d_power_down1[4*h*NDP +: 4*NDP]), .d_tx_data1(d_tx_data1[8*h*NDP +: 8*NDP]), .d_tx_data_k1(d_tx_data_k1[h*NDP +: NDP]), .d_tx_elec_idle1(d_tx_elec_idle1[h*NDP +: NDP]),
+          .d_tx_detect_rx1(d_tx_detect_rx1[h*NDP +: NDP]), .d_rx_termination1(d_rx_termination1[h*NDP +: NDP]), .d_rx_polarity1(d_rx_polarity1[h*NDP +: NDP]),
+          .d_tx_start_block1(d_tx_start_block1[h*NDP +: NDP]), .d_tx_sync_header1(d_tx_sync_header1[4*h*NDP +: 4*NDP]),
+          .d_phy_status1(d_phy_status1[h*NDP +: NDP]), .d_rx_valid1(d_rx_valid1[h*NDP +: NDP]), .d_rx_data1(d_rx_data1[8*h*NDP +: 8*NDP]), .d_rx_data_k1(d_rx_data_k1[h*NDP +: NDP]),
+          .d_rx_elec_idle1(d_rx_elec_idle1[h*NDP +: NDP]), .d_rx_status1(d_rx_status1[3*h*NDP +: 3*NDP]),
+          .d_rx_start_block1(d_rx_start_block1[h*NDP +: NDP]), .d_rx_sync_header1(d_rx_sync_header1[4*h*NDP +: 4*NDP]), .d_rx_data_valid1(d_rx_data_valid1[h*NDP +: NDP]),
           .fault((h == hubf) ? fault : 7'd0), .n_down(n_down), .n_up(n_up));
       end else begin : g_next
-        usb3_hub #(.NDP(NDP), .TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .WARM(WARM), .LDM(LDM), .LDM_GAP(LDM_GAP)) hubr (
-          .pclk(pclk), .reset_n(v_reset_n[UL]), .power_down(v_power_down[4*UL +: 4]), .tx_data(v_tx_data[8*UL +: 8]), .tx_data_k(v_tx_data_k[UL]), .tx_elec_idle(v_tx_elec_idle[UL]),
+        usb3_hub #(.NDP(NDP), .TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .WARM(WARM), .LDM(LDM), .LDM_GAP(LDM_GAP), .NEG(HUBG2), .DCAP(DCAP >> (2 * h * NDP))) hubr (
+          .pclk(pclk), .cen_u(cen_l[UL]), .cen_d(cen_l[h*NDP +: NDP]), .tb_ps(tb_ps), .reset_n(v_reset_n[UL]), .power_down(v_power_down[4*UL +: 4]), .tx_data(v_tx_data[8*UL +: 8]), .tx_data_k(v_tx_data_k[UL]), .tx_elec_idle(v_tx_elec_idle[UL]),
           .tx_detect_rx(v_tx_detect_rx[UL]), .rx_termination(v_rx_termination[UL]), .rx_polarity(v_rx_polarity[UL]),
-          .rate(v_rate[4*UL +: 4]), .tx_start_block(vz_sb[UL]), .tx_sync_header(vz_sh[4*UL +: 4]), .tx_data_valid(vz_dv[UL]), .tx_ones_zeros(vz_oz[UL]),
+          .rate(v_rate[4*UL +: 4]), .tx_start_block(v_tx_start_block[UL]), .tx_sync_header(v_tx_sync_header[4*UL +: 4]), .tx_data_valid(v_tx_data_valid[UL]), .tx_ones_zeros(v_tx_ones_zeros[UL]),
           .phy_status(v_phy_status[UL]), .rx_valid(v_rx_valid[UL]), .rx_data(v_rx_data[8*UL +: 8]), .rx_data_k(v_rx_data_k[UL]), .rx_elec_idle(v_rx_elec_idle[UL]), .rx_status(v_rx_status[3*UL +: 3]),
-          .rx_start_block(1'b0), .rx_sync_header(4'b0000), .rx_data_valid(1'b1),
+          .rx_start_block(v_rx_start_block[UL]), .rx_sync_header(v_rx_sync_header[4*UL +: 4]), .rx_data_valid(v_rx_data_valid[UL]),
           .d_reset_n(d_reset_n[h*NDP +: NDP]), .d_power_down(d_power_down[4*h*NDP +: 4*NDP]), .d_tx_data(d_tx_data[8*h*NDP +: 8*NDP]), .d_tx_data_k(d_tx_data_k[h*NDP +: NDP]),
           .d_tx_elec_idle(d_tx_elec_idle[h*NDP +: NDP]), .d_tx_detect_rx(d_tx_detect_rx[h*NDP +: NDP]), .d_rx_termination(d_rx_termination[h*NDP +: NDP]), .d_rx_polarity(d_rx_polarity[h*NDP +: NDP]),
           .d_rate(d_rate[4*h*NDP +: 4*NDP]), .d_phy_status(d_phy_status[h*NDP +: NDP]), .d_rx_valid(d_rx_valid[h*NDP +: NDP]), .d_rx_data(d_rx_data[8*h*NDP +: 8*NDP]),
           .d_rx_data_k(d_rx_data_k[h*NDP +: NDP]), .d_rx_elec_idle(d_rx_elec_idle[h*NDP +: NDP]), .d_rx_status(d_rx_status[3*h*NDP +: 3*NDP]),
+          .d_tx_start_block(d_tx_start_block[h*NDP +: NDP]), .d_tx_sync_header(d_tx_sync_header[4*h*NDP +: 4*NDP]), .d_tx_data_valid(d_tx_data_valid[h*NDP +: NDP]), .d_tx_ones_zeros(d_tx_ones_zeros[h*NDP +: NDP]),
+          .d_rx_start_block(d_rx_start_block[h*NDP +: NDP]), .d_rx_sync_header(d_rx_sync_header[4*h*NDP +: 4*NDP]), .d_rx_data_valid(d_rx_data_valid[h*NDP +: NDP]),
+          .d_power_down1(d_power_down1[4*h*NDP +: 4*NDP]), .d_tx_data1(d_tx_data1[8*h*NDP +: 8*NDP]), .d_tx_data_k1(d_tx_data_k1[h*NDP +: NDP]), .d_tx_elec_idle1(d_tx_elec_idle1[h*NDP +: NDP]),
+          .d_tx_detect_rx1(d_tx_detect_rx1[h*NDP +: NDP]), .d_rx_termination1(d_rx_termination1[h*NDP +: NDP]), .d_rx_polarity1(d_rx_polarity1[h*NDP +: NDP]),
+          .d_tx_start_block1(d_tx_start_block1[h*NDP +: NDP]), .d_tx_sync_header1(d_tx_sync_header1[4*h*NDP +: 4*NDP]),
+          .d_phy_status1(d_phy_status1[h*NDP +: NDP]), .d_rx_valid1(d_rx_valid1[h*NDP +: NDP]), .d_rx_data1(d_rx_data1[8*h*NDP +: 8*NDP]), .d_rx_data_k1(d_rx_data_k1[h*NDP +: NDP]),
+          .d_rx_elec_idle1(d_rx_elec_idle1[h*NDP +: NDP]), .d_rx_status1(d_rx_status1[3*h*NDP +: 3*NDP]),
+          .d_rx_start_block1(d_rx_start_block1[h*NDP +: NDP]), .d_rx_sync_header1(d_rx_sync_header1[4*h*NDP +: 4*NDP]), .d_rx_data_valid1(d_rx_data_valid1[h*NDP +: NDP]),
           .fault((h == hubf) ? fault : 7'd0), .n_down(n_down), .n_up(n_up));
       end
     end
     // lane 1 of the host's PHY pair is idle: the pins stay undriven by the hub (a one-lane port)
     assign power_down1 = 4'd2, tx_data1 = 8'd0, tx_data_k1 = 1'b0, tx_elec_idle1 = 1'b1, tx_detect_rx1 = 1'b0, rx_termination1 = 1'b0, rx_polarity1 = 1'b0, tx_start_block1 = 1'b0, tx_sync_header1 = 4'd0;
-    // the RTL device behind port 1 of the last hub (Gen 1x1, address assigned by the host), and the second one behind port 2 of the first hub
-    usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .U3_WAKE(U3_WAKE)) dev_end (
-      .pclk(pclk), .reset_n(v_reset_n[(HUBR - 1) * NDP]), .power_down(v_power_down[4*(HUBR - 1) * NDP +: 4]), .tx_data(v_tx_data[8*(HUBR - 1) * NDP +: 8]), .tx_data_k(v_tx_data_k[(HUBR - 1) * NDP]), .tx_elec_idle(v_tx_elec_idle[(HUBR - 1) * NDP]),
-      .tx_detect_rx(v_tx_detect_rx[(HUBR - 1) * NDP]), .rx_termination(v_rx_termination[(HUBR - 1) * NDP]), .rx_polarity(v_rx_polarity[(HUBR - 1) * NDP]),
-      .rate(v_rate[4*(HUBR - 1) * NDP +: 4]), .tx_start_block(vz_sb[(HUBR - 1) * NDP]), .tx_sync_header(vz_sh[4*(HUBR - 1) * NDP +: 4]), .tx_data_valid(vz_dv[(HUBR - 1) * NDP]), .tx_ones_zeros(vz_oz[(HUBR - 1) * NDP]),
-      .phy_status(v_phy_status[(HUBR - 1) * NDP]), .rx_valid(v_rx_valid[(HUBR - 1) * NDP]), .rx_data(v_rx_data[8*(HUBR - 1) * NDP +: 8]), .rx_data_k(v_rx_data_k[(HUBR - 1) * NDP]), .rx_elec_idle(v_rx_elec_idle[(HUBR - 1) * NDP]), .rx_status(v_rx_status[3*(HUBR - 1) * NDP +: 3]),
-      .rx_start_block(1'b0), .rx_sync_header(4'b0000), .rx_data_valid(1'b1),
-      .power_down1(), .tx_data1(), .tx_data_k1(), .tx_elec_idle1(), .tx_detect_rx1(), .rx_termination1(), .rx_polarity1(),
-      .phy_status1(1'b0), .rx_valid1(1'b0), .rx_data1(8'h00), .rx_data_k1(1'b0), .rx_elec_idle1(1'b1), .rx_status1(3'b000),
-      .tx_start_block1(), .tx_sync_header1(), .rx_start_block1(1'b0), .rx_sync_header1(4'b0000), .rx_data_valid1(1'b0),
+    // the RTL device behind port 1 of the last hub (address assigned by the host; Gen 1x1 unless DEVCAP says more), and the second one behind port 2 of the first hub
+    usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .U3_WAKE(U3_WAKE), .NEG((DCE != 0) ? 1 : 0), .CAP2((DCE == 1 || DCE == 2) ? 1 : 0), .X2((DCE == 2) ? 1 : 0)) dev_end (
+      .pclk(pclk), .cen(cen_l[DEVE]), .tb_ps(tb_ps), .cap_lim(1'b1), .spd_o(), .reset_n(v_reset_n[DEVE]), .power_down(v_power_down[4*DEVE +: 4]), .tx_data(v_tx_data[8*DEVE +: 8]), .tx_data_k(v_tx_data_k[DEVE]), .tx_elec_idle(v_tx_elec_idle[DEVE]),
+      .tx_detect_rx(v_tx_detect_rx[DEVE]), .rx_termination(v_rx_termination[DEVE]), .rx_polarity(v_rx_polarity[DEVE]),
+      .rate(v_rate[4*DEVE +: 4]), .tx_start_block(v_tx_start_block[DEVE]), .tx_sync_header(v_tx_sync_header[4*DEVE +: 4]), .tx_data_valid(v_tx_data_valid[DEVE]), .tx_ones_zeros(v_tx_ones_zeros[DEVE]),
+      .phy_status(v_phy_status[DEVE]), .rx_valid(v_rx_valid[DEVE]), .rx_data(v_rx_data[8*DEVE +: 8]), .rx_data_k(v_rx_data_k[DEVE]), .rx_elec_idle(v_rx_elec_idle[DEVE]), .rx_status(v_rx_status[3*DEVE +: 3]),
+      .rx_start_block(v_rx_start_block[DEVE]), .rx_sync_header(v_rx_sync_header[4*DEVE +: 4]), .rx_data_valid(v_rx_data_valid[DEVE]),
+      .power_down1(v_power_down1[4*DEVE +: 4]), .tx_data1(v_tx_data1[8*DEVE +: 8]), .tx_data_k1(v_tx_data_k1[DEVE]), .tx_elec_idle1(v_tx_elec_idle1[DEVE]), .tx_detect_rx1(v_tx_detect_rx1[DEVE]),
+      .rx_termination1(v_rx_termination1[DEVE]), .rx_polarity1(v_rx_polarity1[DEVE]),
+      .phy_status1(v_phy_status1[DEVE]), .rx_valid1(v_rx_valid1[DEVE]), .rx_data1(v_rx_data1[8*DEVE +: 8]), .rx_data_k1(v_rx_data_k1[DEVE]), .rx_elec_idle1(v_rx_elec_idle1[DEVE]), .rx_status1(v_rx_status1[3*DEVE +: 3]),
+      .tx_start_block1(v_tx_start_block1[DEVE]), .tx_sync_header1(v_tx_sync_header1[4*DEVE +: 4]), .rx_start_block1(v_rx_start_block1[DEVE]), .rx_sync_header1(v_rx_sync_header1[4*DEVE +: 4]), .rx_data_valid1(v_rx_data_valid1[DEVE]),
       .fault(fault_d), `HUBTIE);
     if (DEV2 != 0) begin : g_dev2
-    usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .U3_WAKE(U3_WAKE)) dev2 (
-      .pclk(pclk), .reset_n(v_reset_n[1]), .power_down(v_power_down[4*1 +: 4]), .tx_data(v_tx_data[8*1 +: 8]), .tx_data_k(v_tx_data_k[1]), .tx_elec_idle(v_tx_elec_idle[1]),
+    usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .WARM_DET(WARM_DET), .U3_WAKE(U3_WAKE), .NEG((DC2 != 0) ? 1 : 0), .CAP2((DC2 == 1 || DC2 == 2) ? 1 : 0), .X2((DC2 == 2) ? 1 : 0)) dev2 (
+      .pclk(pclk), .cen(cen_l[1]), .tb_ps(tb_ps), .cap_lim(1'b1), .spd_o(), .reset_n(v_reset_n[1]), .power_down(v_power_down[4*1 +: 4]), .tx_data(v_tx_data[8*1 +: 8]), .tx_data_k(v_tx_data_k[1]), .tx_elec_idle(v_tx_elec_idle[1]),
       .tx_detect_rx(v_tx_detect_rx[1]), .rx_termination(v_rx_termination[1]), .rx_polarity(v_rx_polarity[1]),
-      .rate(v_rate[4*1 +: 4]), .tx_start_block(vz_sb[1]), .tx_sync_header(vz_sh[4*1 +: 4]), .tx_data_valid(vz_dv[1]), .tx_ones_zeros(vz_oz[1]),
+      .rate(v_rate[4*1 +: 4]), .tx_start_block(v_tx_start_block[1]), .tx_sync_header(v_tx_sync_header[4*1 +: 4]), .tx_data_valid(v_tx_data_valid[1]), .tx_ones_zeros(v_tx_ones_zeros[1]),
       .phy_status(v_phy_status[1]), .rx_valid(v_rx_valid[1]), .rx_data(v_rx_data[8*1 +: 8]), .rx_data_k(v_rx_data_k[1]), .rx_elec_idle(v_rx_elec_idle[1]), .rx_status(v_rx_status[3*1 +: 3]),
-      .rx_start_block(1'b0), .rx_sync_header(4'b0000), .rx_data_valid(1'b1),
-      .power_down1(), .tx_data1(), .tx_data_k1(), .tx_elec_idle1(), .tx_detect_rx1(), .rx_termination1(), .rx_polarity1(),
-      .phy_status1(1'b0), .rx_valid1(1'b0), .rx_data1(8'h00), .rx_data_k1(1'b0), .rx_elec_idle1(1'b1), .rx_status1(3'b000),
-      .tx_start_block1(), .tx_sync_header1(), .rx_start_block1(1'b0), .rx_sync_header1(4'b0000), .rx_data_valid1(1'b0),
+      .rx_start_block(v_rx_start_block[1]), .rx_sync_header(v_rx_sync_header[4*1 +: 4]), .rx_data_valid(v_rx_data_valid[1]),
+      .power_down1(v_power_down1[4*1 +: 4]), .tx_data1(v_tx_data1[8*1 +: 8]), .tx_data_k1(v_tx_data_k1[1]), .tx_elec_idle1(v_tx_elec_idle1[1]), .tx_detect_rx1(v_tx_detect_rx1[1]),
+      .rx_termination1(v_rx_termination1[1]), .rx_polarity1(v_rx_polarity1[1]),
+      .phy_status1(v_phy_status1[1]), .rx_valid1(v_rx_valid1[1]), .rx_data1(v_rx_data1[8*1 +: 8]), .rx_data_k1(v_rx_data_k1[1]), .rx_elec_idle1(v_rx_elec_idle1[1]), .rx_status1(v_rx_status1[3*1 +: 3]),
+      .tx_start_block1(v_tx_start_block1[1]), .tx_sync_header1(v_tx_sync_header1[4*1 +: 4]), .rx_start_block1(v_rx_start_block1[1]), .rx_sync_header1(v_rx_sync_header1[4*1 +: 4]), .rx_data_valid1(v_rx_data_valid1[1]),
       .fault(7'd0), `HUBTIE);
     end
   end endgenerate

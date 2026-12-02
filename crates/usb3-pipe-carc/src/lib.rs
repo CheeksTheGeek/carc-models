@@ -49,7 +49,7 @@ fn pipe_chk(assoc: bool) -> PipeChecker {
     PipeChecker::with_bh_assoc(assoc)
 }
 
-/// PIPE pins of one more PHY inside the foreign module (the hub's downstream port `d_`, the RTL device behind it `v_`: lane 0, 5 GT/s, README 7.43).
+/// PIPE pins of one more PHY inside the foreign module (the hub's downstream port `d_`, the RTL device behind it `v_`: lane 0 with the 10 GT/s block pins, and lane 1; README 7.43, 7.49).
 struct SidePorts {
     reset_n: usize,
     power_down: usize,
@@ -59,12 +59,38 @@ struct SidePorts {
     tx_detect_rx: usize,
     rx_termination: usize,
     rx_polarity: usize,
+    rate: usize,
+    tx_start_block: usize,
+    tx_sync_header: usize,
+    tx_data_valid: usize,
+    tx_ones_zeros: usize,
     phy_status: usize,
     rx_valid: usize,
     rx_data: usize,
     rx_data_k: usize,
     rx_elec_idle: usize,
     rx_status: usize,
+    rx_start_block: usize,
+    rx_sync_header: usize,
+    rx_data_valid: usize,
+    power_down1: usize,
+    tx_data1: usize,
+    tx_data_k1: usize,
+    tx_elec_idle1: usize,
+    tx_detect_rx1: usize,
+    rx_termination1: usize,
+    rx_polarity1: usize,
+    tx_start_block1: usize,
+    tx_sync_header1: usize,
+    phy_status1: usize,
+    rx_valid1: usize,
+    rx_data1: usize,
+    rx_data_k1: usize,
+    rx_elec_idle1: usize,
+    rx_status1: usize,
+    rx_start_block1: usize,
+    rx_sync_header1: usize,
+    rx_data_valid1: usize,
 }
 
 impl SidePorts {
@@ -80,57 +106,163 @@ impl SidePorts {
             tx_detect_rx: i("tx_detect_rx"),
             rx_termination: i("rx_termination"),
             rx_polarity: i("rx_polarity"),
+            rate: i("rate"),
+            tx_start_block: i("tx_start_block"),
+            tx_sync_header: i("tx_sync_header"),
+            tx_data_valid: i("tx_data_valid"),
+            tx_ones_zeros: i("tx_ones_zeros"),
             phy_status: o("phy_status"),
             rx_valid: o("rx_valid"),
             rx_data: o("rx_data"),
             rx_data_k: o("rx_data_k"),
             rx_elec_idle: o("rx_elec_idle"),
             rx_status: o("rx_status"),
+            rx_start_block: o("rx_start_block"),
+            rx_sync_header: o("rx_sync_header"),
+            rx_data_valid: o("rx_data_valid"),
+            power_down1: i("power_down1"),
+            tx_data1: i("tx_data1"),
+            tx_data_k1: i("tx_data_k1"),
+            tx_elec_idle1: i("tx_elec_idle1"),
+            tx_detect_rx1: i("tx_detect_rx1"),
+            rx_termination1: i("rx_termination1"),
+            rx_polarity1: i("rx_polarity1"),
+            tx_start_block1: i("tx_start_block1"),
+            tx_sync_header1: i("tx_sync_header1"),
+            phy_status1: o("phy_status1"),
+            rx_valid1: o("rx_valid1"),
+            rx_data1: o("rx_data1"),
+            rx_data_k1: o("rx_data_k1"),
+            rx_elec_idle1: o("rx_elec_idle1"),
+            rx_status1: o("rx_status1"),
+            rx_start_block1: o("rx_start_block1"),
+            rx_sync_header1: o("rx_sync_header1"),
+            rx_data_valid1: o("rx_data_valid1"),
         }
     }
 
-    fn mac(&self, io: &Io<'_>) -> MacSigs {
+    /// The MAC's pins of both lanes (lane 1 takes `rate`, `Reset#`, `TxDataValid` from lane 0, as `Phy2::tick` does).
+    fn mac(&self, io: &Io<'_>) -> [MacSigs; 2] {
         let x = |i: usize| io.input_has_x(i);
-        MacSigs {
-            reset_n: !x(self.reset_n) && io.input_u64(self.reset_n) & 1 != 0,
+        let b = |i: usize| !x(i) && io.input_u64(i) & 1 != 0;
+        let m0 = MacSigs {
+            reset_n: b(self.reset_n),
             power_down: if x(self.power_down) { 2 } else { (io.input_u64(self.power_down) & 3) as u8 },
             tx_data: (io.input_u64(self.tx_data) & 0xff) as u8,
             tx_data_k: io.input_u64(self.tx_data_k) & 1 != 0,
             tx_elec_idle: x(self.tx_elec_idle) || io.input_u64(self.tx_elec_idle) & 1 != 0,
-            tx_detect_rx: !x(self.tx_detect_rx) && io.input_u64(self.tx_detect_rx) & 1 != 0,
-            rate: 0,
-            tx_start_block: false,
-            tx_sync_header: 0,
-            tx_data_valid: true,
-            tx_ones_zeros: false,
-            rx_termination: !x(self.rx_termination) && io.input_u64(self.rx_termination) & 1 != 0,
-            rx_polarity: !x(self.rx_polarity) && io.input_u64(self.rx_polarity) & 1 != 0,
+            tx_detect_rx: b(self.tx_detect_rx),
+            rate: if x(self.rate) { 0 } else { (io.input_u64(self.rate) & 15) as u8 },
+            tx_start_block: b(self.tx_start_block),
+            tx_sync_header: if x(self.tx_sync_header) { 0 } else { (io.input_u64(self.tx_sync_header) & 15) as u8 },
+            tx_data_valid: x(self.tx_data_valid) || io.input_u64(self.tx_data_valid) & 1 != 0,
+            tx_ones_zeros: b(self.tx_ones_zeros),
+            rx_termination: b(self.rx_termination),
+            rx_polarity: b(self.rx_polarity),
             rx_eidetect_disable: false,
+        };
+        let m1 = MacSigs {
+            power_down: if x(self.power_down1) { 2 } else { (io.input_u64(self.power_down1) & 3) as u8 },
+            tx_data: (io.input_u64(self.tx_data1) & 0xff) as u8,
+            tx_data_k: io.input_u64(self.tx_data_k1) & 1 != 0,
+            tx_elec_idle: x(self.tx_elec_idle1) || io.input_u64(self.tx_elec_idle1) & 1 != 0,
+            tx_detect_rx: b(self.tx_detect_rx1),
+            rx_termination: b(self.rx_termination1),
+            rx_polarity: b(self.rx_polarity1),
+            tx_start_block: b(self.tx_start_block1),
+            tx_sync_header: if x(self.tx_sync_header1) { 0 } else { (io.input_u64(self.tx_sync_header1) & 15) as u8 },
+            ..m0
+        };
+        [m0, m1]
+    }
+
+    fn drive(&self, io: &mut Io<'_>, o: &[PhySigs; 2]) {
+        io.set_output(self.phy_status, u64::from(o[0].phy_status));
+        io.set_output(self.rx_valid, u64::from(o[0].rx_valid));
+        io.set_output(self.rx_data, u64::from(o[0].rx_data));
+        io.set_output(self.rx_data_k, u64::from(o[0].rx_data_k));
+        io.set_output(self.rx_elec_idle, u64::from(o[0].rx_elec_idle));
+        io.set_output(self.rx_status, u64::from(o[0].rx_status));
+        io.set_output(self.rx_start_block, u64::from(o[0].rx_start_block));
+        io.set_output(self.rx_sync_header, u64::from(o[0].rx_sync_header));
+        io.set_output(self.rx_data_valid, u64::from(o[0].rx_data_valid));
+        io.set_output(self.phy_status1, u64::from(o[1].phy_status));
+        io.set_output(self.rx_valid1, u64::from(o[1].rx_valid));
+        io.set_output(self.rx_data1, u64::from(o[1].rx_data));
+        io.set_output(self.rx_data_k1, u64::from(o[1].rx_data_k));
+        io.set_output(self.rx_elec_idle1, u64::from(o[1].rx_elec_idle));
+        io.set_output(self.rx_status1, u64::from(o[1].rx_status));
+        io.set_output(self.rx_start_block1, u64::from(o[1].rx_start_block));
+        io.set_output(self.rx_sync_header1, u64::from(o[1].rx_sync_header));
+        io.set_output(self.rx_data_valid1, u64::from(o[1].rx_data_valid));
+    }
+}
+
+/// The PHY of one side of a link below an RTL hub: one lane, or two (`LNK2`, README 7.49).
+enum LinkPhy {
+    One(Phy),
+    Two(Phy2),
+}
+
+impl LinkPhy {
+    fn new(two: bool) -> LinkPhy {
+        if two { LinkPhy::Two(Phy2::new(PhyTiming::default())) } else { LinkPhy::One(Phy::new(PhyTiming::default())) }
+    }
+
+    fn tick(&mut self, m: &[MacSigs; 2], line_in: LineItem, far: bool) -> ([PhySigs; 2], LineItem) {
+        match self {
+            LinkPhy::One(p) => {
+                let (o, l) = p.tick(&m[0], line_in, far);
+                ([o, PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() }], l)
+            }
+            LinkPhy::Two(p) => p.tick(m, line_in, far),
         }
     }
 
-    fn drive(&self, io: &mut Io<'_>, o: &PhySigs) {
-        io.set_output(self.phy_status, u64::from(o.phy_status));
-        io.set_output(self.rx_valid, u64::from(o.rx_valid));
-        io.set_output(self.rx_data, u64::from(o.rx_data));
-        io.set_output(self.rx_data_k, u64::from(o.rx_data_k));
-        io.set_output(self.rx_elec_idle, u64::from(o.rx_elec_idle));
-        io.set_output(self.rx_status, u64::from(o.rx_status));
+    fn term_out(&self) -> bool {
+        match self {
+            LinkPhy::One(p) => p.term_out,
+            LinkPhy::Two(p) => p.term_out(),
+        }
+    }
+
+    fn rate(&self) -> u8 {
+        match self {
+            LinkPhy::One(p) => p.rate(),
+            LinkPhy::Two(p) => p.rate(),
+        }
+    }
+
+    /// Lanes in use: two once lane 1 is out of its reset power state (the MACs power it when the two ends negotiated a dual-lane link).
+    fn lanes(&self) -> u32 {
+        match self {
+            LinkPhy::One(_) => 1,
+            LinkPhy::Two(p) => if p.lane[1].power_state() == 0 { 2 } else { 1 },
+        }
+    }
+
+    fn is_two(&self) -> bool {
+        matches!(self, LinkPhy::Two(_))
     }
 }
 
 /// The link below the RTL hub (README 7.43, `HUBR`): the hub's downstream port (PIPE `d_`) and the RTL device (PIPE `v_`) each sit behind a PHY of their own, the two PHYs face each
-/// other over one symbol time of wire, a link checker watches both directions (0: the hub's port, 1: the device) and a PIPE checker each MAC.
+/// other over one symbol time of wire, a link checker watches both directions (0: the hub's port, 1: the device) and a PIPE checker each MAC lane. With `HUBG2` the PHYs tick only on the
+/// edges of the link's enable (`l<i>_cen`, README 7.49).
 struct DownRig {
-    phy_d: Phy,
-    phy_v: Phy,
+    phy_d: LinkPhy,
+    phy_v: LinkPhy,
     pchk_d: PipeChecker,
     pchk_v: PipeChecker,
+    pchk_d1: PipeChecker,
+    pchk_v1: PipeChecker,
     chk: Checker,
     ld: LineItem,
     lv: LineItem,
-    od: PhySigs,
-    ov: PhySigs,
+    od: [PhySigs; 2],
+    ov: [PhySigs; 2],
+    /// Pin `l<i>_cen` (input) of the link.
+    cen: usize,
 }
 
 fn idx_in(init: &Init<'_>, n: &str) -> usize {
@@ -165,6 +297,8 @@ struct Ports {
     rx_sync_header: usize,
     rx_data_valid: usize,
     phy_g2: usize,
+    /// HUBG2: the enable of the host link (the PHY takes a step only when it is 1; without HUBG2 it is tied to 1).
+    cen_h: usize,
     /// Lane 1 of a dual-lane PHY (PIPE 7.1 Table 10-1: the per-lane signals; `Rate`, `Reset#`, `TxDataValid` are shared and taken from lane 0).
     power_down1: usize,
     tx_data1: usize,
@@ -398,10 +532,14 @@ pub struct Usb3PipeHost {
     /// `HUBR`: the link below the RTL hub, and the pins of the two extra PHYs (always driven).
     down: Vec<DownRig>,
     sp: Vec<[SidePorts; 2]>,
+    /// Output pins `l<i>_g2` of the links (the link runs at 10 GT/s: the testbench picks the grid of its enable by it).
+    lg2: Vec<usize>,
     printed_h: usize,
     /// One hub checker per RTL hub (README 7.47): fed with the events of the link checkers above and below it.
     hubchk: Vec<HubChecker>,
     n_hub_ports: usize,
+    /// `HUBG2` (README 7.49): the PHYs tick only on the edges of their enables, the hub checkers judge the SuperSpeedPlus arbitration of hubs whose upstream link is Gen 2.
+    hubg2: bool,
 }
 
 /// The hub in front of the device (Gen 1 only): the host model talks to its upstream port over a wire of its own (checked by `chk`), its downstream port 1 is the PHY's partner.
@@ -550,6 +688,8 @@ impl Foreign for Usb3PipeHost {
         // HUBR RTL hubs in series (README 7.43, 7.47), NDP downstream ports each, DEV2: a second device behind port 2 of the first hub
         let hubs = init.param_int("HUBR").unwrap_or(0).max(0) as usize;
         let hubr = hubs != 0;
+        // HUBG2 (README 7.49): SuperSpeedPlus hubs; the testbench's clock is a fast common one with an enable per link
+        let hubg2 = hubr && init.param_int("HUBG2").unwrap_or(0) != 0;
         let ndp = init.param_int("NDP").unwrap_or(1).clamp(1, 3) as usize;
         let dev2 = init.param_int("DEV2").unwrap_or(0) != 0 && ndp >= 2;
         if hubr {
@@ -590,7 +730,7 @@ impl Foreign for Usb3PipeHost {
                     js.push(setup(0x23, 3, u16::from(PORT_POWER), port as u16, 0));
                 }
                 // the downstream links come up (Rx.Detect, Polling, U0: about 320 us in the scaled configuration) after the ports are powered
-                js.push(Job::Delay(host.mac.cfg.ns(600_000)));
+                js.push(Job::Delay(host.mac.cfg.ns(if hubg2 { 3_000_000 } else { 600_000 })));
                 for port in 1..=ndp {
                     js.push(setup(0xa3, 0, 0, port as u16, 4));
                     if populated(port) {
@@ -598,7 +738,7 @@ impl Foreign for Usb3PipeHost {
                         js.push(setup(0x23, 1, u16::from(C_PORT_CONNECTION), port as u16, 0));
                         // PORT_RESET: a Hot Reset of the downstream link; C_PORT_RESET is set when the link is back in U0 (10.3.1.6)
                         js.push(setup(0x23, 3, u16::from(PORT_RESET), port as u16, 0));
-                        js.push(Job::Delay(host.mac.cfg.ns(100_000)));
+                        js.push(Job::Delay(host.mac.cfg.ns(if hubg2 { 400_000 } else { 100_000 })));
                         js.push(setup(0xa3, 0, 0, port as u16, 4));
                         js.push(Job::ExpectIn(ps(up, PC_RESET | PC_LINK_STATE)));
                         js.push(setup(0x23, 1, u16::from(C_PORT_RESET), port as u16, 0));
@@ -776,6 +916,20 @@ impl Foreign for Usb3PipeHost {
                 let c: Vec<(u32, u8, u64, i16)> = (0..8).map(|i| if i % 2 == 0 { (1, a1, 0, -1) } else { (2, a2, 0, -1) }).collect();
                 host.jobs.push_back(Job::PingBurst(c));
             }
+            if hubt & 64 != 0 && hubs == 1 && dev2 {
+                // README 7.49: SuperSpeedPlus arbitration (10.8.6): both devices hold a data packet and the host asks for them at once, so the hub's two downstream ports hold a data packet
+                // header together and its Upstream Controller chooses (the weighted round robin, the weights follow the link speeds); four rounds
+                let (a1, a2) = (init.param_int("ADDR").unwrap_or(5) as u8, init.param_int("ADDR").unwrap_or(5) as u8 + 1);
+                for k in 0..4u32 {
+                    let d1: Vec<u8> = (0..120 + 40 * k).map(|i| (i * 7 + k) as u8).collect();
+                    let d2: Vec<u8> = (0..200 + 30 * k).map(|i| (i * 5 + 3 * k) as u8).collect();
+                    host.jobs.push_back(Job::SetTarget { route: 1, addr: a1 });
+                    host.jobs.push_back(Job::BulkOut(d1.clone()));
+                    host.jobs.push_back(Job::SetTarget { route: 2, addr: a2 });
+                    host.jobs.push_back(Job::BulkOut(d2.clone()));
+                    host.jobs.push_back(Job::InPair(vec![(1, a1, d1), (2, a2, d2)]));
+                }
+            }
             host.job_timeout = 500_000_000;
         }
         if hubr {
@@ -932,6 +1086,7 @@ impl Foreign for Usb3PipeHost {
                 rx_sync_header: idx_out(init, "rx_sync_header"),
                 rx_data_valid: idx_out(init, "rx_data_valid"),
                 phy_g2: idx_out(init, "phy_g2"),
+                cen_h: idx_in(init, "cen_h"),
                 power_down1: idx_in(init, "power_down1"),
                 tx_data1: idx_in(init, "tx_data1"),
                 tx_data_k1: idx_in(init, "tx_data_k1"),
@@ -1045,7 +1200,7 @@ impl Foreign for Usb3PipeHost {
             printed_l: 0,
             printed_p: 0,
             first_violation: None,
-            settle: init.plusarg("USB3_SETTLE=").and_then(|v| v.parse().ok()).unwrap_or(20_000),
+            settle: init.plusarg("USB3_SETTLE=").and_then(|v| v.parse().ok()).unwrap_or(if hubg2 { 60_000 } else { 20_000 }),
             reported: false,
             ux_phase,
             looped,
@@ -1060,18 +1215,32 @@ impl Foreign for Usb3PipeHost {
             bh_assoc: init.param_int("BHASSOC").unwrap_or(0) != 0,
             bh_lane: init.plusarg("USB3_BHERR=").and_then(|v| v.split(',').nth(1).and_then(|x| x.parse().ok())).unwrap_or(0),
             rig,
-            down: if !hubr { Vec::new() } else { (0..NLINKS).map(|li| DownRig {
-                phy_d: Phy::new(PhyTiming::default()),
-                phy_v: Phy::new(PhyTiming::default()),
-                pchk_d: PipeChecker::default(),
-                pchk_v: PipeChecker::default(),
-                chk: Checker::new(CheckCfg { tseq_sets: tseq, poll_timeout: poll_to, act_timeout: act_to, hub: true, hub_events: true, hub_ports: [true, li % ndp == 0 && li / ndp + 1 < hubs], warm_class: if warm != 0 { warm / 12 } else { CheckCfg::default().warm_class }, treset: if warm != 0 { (warm * 8 / 10, warm * 12 / 10) } else { CheckCfg::default().treset }, treset_delay: if warm != 0 { (warm / 10, warm / 2) } else { CheckCfg::default().treset_delay }, payload_errors: u32::from(init.test_plusarg("USB3_PAYDECL")), header_errors: u32::from(init.test_plusarg("USB3_HDRDECL")), resp_extra_ns: (if li % ndp == 0 && li / ndp < hubs { HUB_RESP_EXTRA_NS * (hubs - 1 - li / ndp) as u64 } else { 0 }) + if init.param_int("HUBT").unwrap_or(0) & 32 != 0 { 20_000 } else { 0 }, stream_eps: 1 << EP_STREAM, stream_out_eps: 1 << EP_STREAM_OUT, ..CheckCfg::default() }),
-                ld: LineItem::Idle,
-                lv: LineItem::Idle,
-                od: PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() },
-                ov: PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() },
+            down: if !hubr { Vec::new() } else { (0..NLINKS).map(|li| {
+                // the link checker of the link below a hub: the Gen 1 limits, and with HUBG2 the Gen 2 ones as well (the checker follows the rate the link trains at); the tick-denominated limits scale with the tick
+                let mk_link = |base: CheckCfg, ticks_ps: u64| {
+                    let w = |v: u64| v * TICK_PS / ticks_ps;
+                    CheckCfg { tseq_sets: tseq, poll_timeout: w(poll_to), act_timeout: w(act_to), hub: true, hub_events: true, hub_ports: [true, li % ndp == 0 && li / ndp + 1 < hubs], warm_class: if warm != 0 { w(warm / 12) } else { base.warm_class }, treset: if warm != 0 { (w(warm * 8 / 10), w(warm * 12 / 10)) } else { base.treset }, treset_delay: if warm != 0 { (w(warm / 10), w(warm / 2)) } else { base.treset_delay }, payload_errors: u32::from(init.test_plusarg("USB3_PAYDECL")), header_errors: u32::from(init.test_plusarg("USB3_HDRDECL")), resp_extra_ns: (if li % ndp == 0 && li / ndp < hubs { HUB_RESP_EXTRA_NS * (hubs - 1 - li / ndp) as u64 } else { 0 }) + if init.param_int("HUBT").unwrap_or(0) & 32 != 0 { 20_000 } else { 0 }, stream_eps: 1 << EP_STREAM, stream_out_eps: 1 << EP_STREAM_OUT, ..base }
+                };
+                let g1 = mk_link(CheckCfg::default(), TICK_PS);
+                let two = (init.param_int("LNK2").unwrap_or(0) >> li) & 1 != 0;
+                DownRig {
+                    phy_d: LinkPhy::new(two),
+                    phy_v: LinkPhy::new(two),
+                    pchk_d: PipeChecker::default(),
+                    pchk_v: PipeChecker::default(),
+                    pchk_d1: PipeChecker::default(),
+                    pchk_v1: PipeChecker::default(),
+                    chk: Checker::new(if hubg2 { CheckCfg::auto(g1, mk_link(CheckCfg::gen2(), G2_TICK_PS)) } else { g1 }),
+                    ld: LineItem::Idle,
+                    lv: LineItem::Idle,
+                    od: [PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() }; 2],
+                    ov: [PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() }; 2],
+                    cen: idx_in(init, &format!("l{li}_cen")),
+                }
             }).collect() },
+            hubg2,
             sp: (0..NLINKS).map(|i| [SidePorts::new(init, &format!("d{i}_")), SidePorts::new(init, &format!("v{i}_"))]).collect(),
+            lg2: (0..NLINKS).map(|i| idx_out(init, &format!("l{i}_g2"))).collect(),
             printed_h: 0,
             hubchk: (0..hubs).map(|h| HubChecker::new(HubCfg { depth: h as u8, nports: ndp, w_hub_delay_ns: u64::from(RTL_HUB_DELAY_NS), link_delay_units: 0, ldm_flight_ps: wire_ps, q_probe: if init.param_int("HUBT").unwrap_or(0) & 32 != 0 { 8 } else { 0 }, port_mbps: Vec::new(), warm_ps: if warm != 0 { warm * TICK_PS * 12 / 10 } else { 120_000_000_000 } })).collect(),
             n_hub_ports: ndp,
@@ -1129,7 +1298,9 @@ impl Foreign for Usb3PipeHost {
             self.host_step();
         }
         // the PHY samples the host's line at this edge before a host tick at this very instant puts its output (a receiver sees what was put strictly before its instant)
-        let line_in = self.h2d.sample(t);
+        // HUBG2: the host link's PHY takes a step only on an edge of its enable (the RTL port of the link, if any, advances on the same edges)
+        let tick_h = !self.hubg2 || io.input_has_x(self.p.cen_h) || io.input_u64(self.p.cen_h) & 1 != 0;
+        let line_in = if tick_h { self.h2d.sample(t) } else { LineItem::Idle };
         // the compliance tester puts its output after the PHY sampled this edge (as a host tick at the same instant does)
         if self.comp.is_some() {
             self.comp_step(t);
@@ -1161,29 +1332,45 @@ impl Foreign for Usb3PipeHost {
             }
         }
         let far = if self.comp.is_some() { reset_n && self.cyc > 64 } else { self.host.mac.term_on };
-        let (ph, line_out) = if let Some(p2) = self.phy2.as_mut() {
-            let (o, line_out) = p2.tick(&[m, m1], line_in, far);
-            let (li, lo) = (split_lanes(line_in), split_lanes(line_out));
-            self.pchk.cycle(&m, &o[0], li[0], lo[0], far);
-            self.pchk1.cycle(&m1, &o[1], li[1], lo[1], far);
-            self.out1 = o[1];
-            (o[0], line_out)
+        let ph = if !tick_h {
+            self.out
         } else {
-            let (ph, line_out) = self.phy.tick(&m, line_in, far);
-            self.pchk.cycle(&m, &ph, line_in, line_out, far);
-            (ph, line_out)
+            let (ph, line_out) = if let Some(p2) = self.phy2.as_mut() {
+                let (o, line_out) = p2.tick(&[m, m1], line_in, far);
+                let (li, lo) = (split_lanes(line_in), split_lanes(line_out));
+                self.pchk.cycle(&m, &o[0], li[0], lo[0], far);
+                self.pchk1.cycle(&m1, &o[1], li[1], lo[1], far);
+                self.out1 = o[1];
+                (o[0], line_out)
+            } else {
+                let (ph, line_out) = self.phy.tick(&m, line_in, far);
+                self.pchk.cycle(&m, &ph, line_in, line_out, far);
+                (ph, line_out)
+            };
+            self.lchk.feed_ps(1, t, line_out);
+            self.d2h.put(line_out, t, if self.rate() == 1 { G2_TICK_PS } else { TICK_PS });
+            ph
         };
-        self.lchk.feed_ps(1, t, line_out);
-        self.d2h.put(line_out, t, if self.rate() == 1 { G2_TICK_PS } else { TICK_PS });
         for (li, d) in self.down.iter_mut().enumerate() {
-            // a link below an RTL hub: the hub's downstream port and the device (or the next hub), each behind a PHY, the PHYs facing each other (one symbol time of wire)
-            let md = self.sp[li][0].mac(io);
-            let mv = self.sp[li][1].mac(io);
-            let (far_d, far_v) = (d.phy_v.term_out, d.phy_d.term_out);
+            // a link below an RTL hub: the hub's downstream port and the device (or the next hub), each behind a PHY, the PHYs facing each other (one symbol time of wire); with HUBG2 only on the
+            // edges of the link's enable, the same edges the two RTL ports advance on
+            if self.hubg2 && !(io.input_has_x(d.cen) || io.input_u64(d.cen) & 1 != 0) {
+                continue;
+            }
+            let (md, mv) = (self.sp[li][0].mac(io), self.sp[li][1].mac(io));
+            let (far_d, far_v) = (d.phy_v.term_out(), d.phy_d.term_out());
             let (od, lo_d) = d.phy_d.tick(&md, d.lv, far_d);
             let (ov, lo_v) = d.phy_v.tick(&mv, d.ld, far_v);
-            d.pchk_d.cycle(&md, &od, d.lv, lo_d, far_d);
-            d.pchk_v.cycle(&mv, &ov, d.ld, lo_v, far_v);
+            if d.phy_d.is_two() {
+                let (ld_in, lv_in, lo_ds, lo_vs) = (split_lanes(d.lv), split_lanes(d.ld), split_lanes(lo_d), split_lanes(lo_v));
+                d.pchk_d.cycle(&md[0], &od[0], ld_in[0], lo_ds[0], far_d);
+                d.pchk_d1.cycle(&md[1], &od[1], ld_in[1], lo_ds[1], far_d);
+                d.pchk_v.cycle(&mv[0], &ov[0], lv_in[0], lo_vs[0], far_v);
+                d.pchk_v1.cycle(&mv[1], &ov[1], lv_in[1], lo_vs[1], far_v);
+            } else {
+                d.pchk_d.cycle(&md[0], &od[0], d.lv, lo_d, far_d);
+                d.pchk_v.cycle(&mv[0], &ov[0], d.ld, lo_v, far_v);
+            }
             d.chk.feed_ps(0, t, lo_d);
             d.chk.feed_ps(1, t, lo_v);
             d.ld = lo_d;
@@ -1215,6 +1402,14 @@ impl Usb3PipeHost {
     /// The hub checkers: the events of the link above and of each link below every hub, in time order, then the timers.
     fn hub_step(&mut self, t: u64) {
         let nd = self.n_hub_ports;
+        if self.hubg2 {
+            // a hub whose upstream link runs at 10 GT/s is a SuperSpeedPlus hub: the arbitration of 10.8.6 is judged with the speeds its downstream links trained at (weights 4 / 8 / 16)
+            for h in 0..self.hubchk.len() {
+                let up_g2 = if h == 0 { self.rate() == 1 } else { self.down[(h - 1) * nd].phy_v.rate() == 1 };
+                let mbps: Vec<u32> = if up_g2 { (0..nd).map(|p| { let d = &self.down[h * nd + p].phy_d; (if d.rate() == 1 { 10_000 } else { 5_000 }) * d.lanes() }).collect() } else { Vec::new() };
+                self.hubchk[h].set_ssp(&mbps);
+            }
+        }
         // the events of every link once (the link below a hub is the link above the next one: both checkers need them)
         let host_ev = self.lchk.take_hub_events();
         let link_ev: Vec<Vec<HubEv>> = self.down.iter_mut().map(|d| d.chk.take_hub_events()).collect();
@@ -1353,16 +1548,18 @@ impl Usb3PipeHost {
     }
 
     fn drive(&self, io: &mut Io<'_>) {
-        let idle = PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() };
+        let idle = [PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() }; 2];
         for (li, sp) in self.sp.iter().enumerate() {
             match self.down.get(li) {
                 Some(d) => {
                     sp[0].drive(io, &d.od);
                     sp[1].drive(io, &d.ov);
+                    io.set_output(self.lg2[li], u64::from(d.phy_d.rate() == 1));
                 }
                 None => {
                     sp[0].drive(io, &idle);
                     sp[1].drive(io, &idle);
+                    io.set_output(self.lg2[li], 0);
                 }
             }
         }
@@ -1407,6 +1604,8 @@ impl Usb3PipeHost {
             self.lchk.v.extend(nl);
             self.pchk.v.extend(np);
             self.pchk.v.extend(nq);
+            self.pchk.v.extend(std::mem::take(&mut d.pchk_d1.v));
+            self.pchk.v.extend(std::mem::take(&mut d.pchk_v1.v));
         }
         let lv = &self.lchk.v;
         while self.printed_l < lv.len() {

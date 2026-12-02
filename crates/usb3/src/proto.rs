@@ -1076,6 +1076,10 @@ pub enum Job {
     /// PING header packets, one for each (route string, device address, earliest time in ns after the start of the job) given, sent at once (the link's credits pace them) to endpoint 1: the job is done when every PING_RESPONSE is back
     /// (README 7.48: header packets for a downstream port that cannot take them yet).
     PingBurst(Vec<(u32, u8, u64, i16)>),
+    /// IN requests (ACK TP, NumP 1, endpoint 1) to several devices at once, one data packet each (route string, device address, the data the loopback must return): every device answers at about the same
+    /// time, so a hub sees one data packet header on each of its downstream ports together (README 7.49: the contention the SuperSpeedPlus arbitration of 10.8.6 decides). The data is acknowledged
+    /// (NumP 0) and compared; the endpoint sequence numbers of every target are kept. The devices must have the data (a `BulkOut` of fewer than 1024 bytes each beforehand).
+    InPair(Vec<(u32, u8, Vec<u8>)>),
     /// An IN request (ACK TP, NumP 1) to endpoint 1 that is not waited for (README 7.48, the hub's Status Change endpoint): an NRDY / ERDY answer is counted (`HostStats::armed_nrdy`,
     /// `armed_erdy`), data is taken by a later `BulkIn`.
     InArm,
@@ -1164,6 +1168,8 @@ enum Cur {
     Ux(Ux),
     Delay(u64),
     Pings { left: VecDeque<(u32, u8, u64, i16)>, expect: u32, got: u32, start: u64 },
+    /// `Job::InPair`: per device the route, address, next IN sequence number, expected data, whether it is done.
+    InPair(Vec<(u32, u8, u8, Vec<u8>, bool)>),
     WaitErdy(u32),
     HotReset(u32),
     WarmReset(u32),
@@ -1799,6 +1805,37 @@ impl Host {
                     }
                 }
             }
+            Some(Cur::InPair(v)) if d.ep == 1 && d.dir_in => {
+                let Some(i) = v.iter().position(|e| e.1 == d.addr && !e.4) else { return };
+                let (route, a, seq) = (v[i].0, v[i].1, v[i].2);
+                if bad || d.seq != seq {
+                    self.stats.retries += 1;
+                    self.mac.send(Pkt::Tp(Tp { sub: SUB_ACK, addr: a, ep: 1, dir_in: true, seq: d.seq, nump: 1, rty: true, route, ..Default::default() }), None);
+                    return;
+                }
+                v[i].2 = (seq + 1) & 31;
+                v[i].4 = true;
+                let ok = data == v[i].3;
+                self.stats.bulk_in_bytes += data.len() as u64;
+                self.mac.send(Pkt::Tp(Tp { sub: SUB_ACK, addr: a, ep: 1, dir_in: true, seq: v[i].2, nump: 0, route, ..Default::default() }), None);
+                if !ok {
+                    self.stats.mismatches += 1;
+                    self.stats.failed.get_or_insert(format!("pair loopback mismatch for device {a}: got {} bytes want {}", data.len(), v[i].3.len()));
+                    self.stats.done = true;
+                }
+                if v.iter().all(|e| e.4) {
+                    let fin: Vec<(u32, u8, u8)> = v.iter().map(|e| (e.0, e.1, e.2)).collect();
+                    for (route, a, seq) in fin {
+                        if route == self.mac.tx_route && a == self.addr {
+                            self.bulk_in_seq = seq;
+                        } else {
+                            let o = self.seqs.get(&(route, a)).map_or(0, |s| s.1);
+                            self.seqs.insert((route, a), (seq, o));
+                        }
+                    }
+                    self.cur = None;
+                }
+            }
             Some(Cur::In { expect, got, seq, requested, done, .. }) if d.ep == 1 && d.dir_in => {
                 if bad {
                     self.stats.retries += 1;
@@ -1915,6 +1952,17 @@ impl Host {
                 Job::PingBurst(v) => {
                     let n = v.iter().filter(|e| e.3 < 0).count() as u32;
                     self.cur = Some(Cur::Pings { left: v.into(), expect: n, got: 0, start: now });
+                }
+                Job::InPair(devs) => {
+                    let mut v = Vec::new();
+                    for (route, a, expect) in devs {
+                        let seq = if route == self.mac.tx_route && a == self.addr { self.bulk_in_seq } else { self.seqs.get(&(route, a)).map_or(0, |s| s.0) };
+                        v.push((route, a, seq, expect, false));
+                    }
+                    for (route, a, seq, _, _) in &v {
+                        self.mac.send(Pkt::Tp(Tp { sub: SUB_ACK, addr: *a, ep: 1, dir_in: true, nump: 1, seq: *seq, route: *route, ..Default::default() }), None);
+                    }
+                    self.cur = Some(Cur::InPair(v));
                 }
                 Job::InArm => {
                     let a = ack(self.addr, 1, true, self.bulk_in_seq, 1);
@@ -2137,7 +2185,7 @@ impl Host {
                     self.cur = None;
                 }
             }
-            Cur::Ctl { .. } => {}
+            Cur::Ctl { .. } | Cur::InPair(_) => {}
         }
     }
 

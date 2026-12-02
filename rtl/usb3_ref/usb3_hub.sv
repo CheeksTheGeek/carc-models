@@ -20,6 +20,9 @@ module usb3_hub_txq #(
   parameter integer DEPTH = 4
 ) (
   input  logic        pclk,
+  input  logic [63:0] tb_ps,        // the testbench's time in ps (README 7.49: the hub's clock is a fast common one, times are measured in ps)
+  input  integer      in_rate,      // data rate (Mb/s) of the link the packet being handed in came from / of the link this queue's port sends on (10.8.6.2: a faster transmitter waits until the payload cannot under-run)
+  input  integer      dst_rate,
   input  logic        in_valid,
   input  logic [95:0] in_hdr,
   input  logic [10:0] in_len,
@@ -59,7 +62,9 @@ module usb3_hub_txq #(
   logic        edone[0:DEPTH-1];
   logic        eab  [0:DEPTH-1];
   logic [10:0] ebase[0:DEPTH-1];
-  integer      et   [0:DEPTH-1];
+  longint      et   [0:DEPTH-1];
+  integer      esr  [0:DEPTH-1];
+  integer      need;
   logic [7:0]  ring [0:2047];
   integer      rd, wr, n, cyc, i;
   logic [10:0] wbase;
@@ -70,6 +75,15 @@ module usb3_hub_txq #(
   logic dbg;
   initial dbg = $test$plusargs("DBG");
   initial begin opn = 0; rd = 0; wr = 0; n = 0; cyc = 0; wbase = 0; ph = 0; sent = 0; wcur = 0; o_valid = 0; o_hdr = 0; o_len = 0; o_df = 0; o_dl = 0; o_depth = 0; o_wr_en = 0; o_wr_addr = 0; o_wr_data = 0; o_abort = 0; end
+  // the bytes of the payload that have to be here before the header goes out: a transmitter faster than the receiver of the packet would otherwise under-run (Gen 1 -> Gen 2 and Gen 2x1 -> Gen 2x2)
+  function automatic integer need_of(input integer k);
+    integer nd;
+    begin
+      nd = 0;
+      if (el[k] != 0 && !edf[k] && dst_rate > esr[k] && esr[k] > 0) nd = (el[k] * (dst_rate - esr[k])) / dst_rate + 24;
+      need_of = (nd > el[k]) ? el[k] : nd;
+    end
+  endfunction
   assign limit = (fault == 7'd119) ? 1 : DEPTH;   // fault 119: a queue of one packet (U3-H13)
   assign room = (n < limit);
   assign full3 = (n >= 3);
@@ -82,11 +96,11 @@ module usb3_hub_txq #(
     end else begin
       // hand in (a packet with a payload: the forwarder's header handoff, then its bytes)
       if (in_valid && n < DEPTH) begin
-        eh[wr] = in_hdr; el[wr] = in_len; edf[wr] = in_df; edl[wr] = in_dl; edp[wr] = in_depth; ewr[wr] = 0; edone[wr] = (in_len == 0); eab[wr] = 0; ebase[wr] = wbase; et[wr] = cyc;
+        eh[wr] = in_hdr; el[wr] = in_len; edf[wr] = in_df; edl[wr] = in_dl; edp[wr] = in_depth; ewr[wr] = 0; edone[wr] = (in_len == 0); eab[wr] = 0; ebase[wr] = wbase; et[wr] = tb_ps; esr[wr] = in_rate;
         wcur = wr; opn = 1; wbase = wbase + in_len; wr = (wr + 1) % DEPTH; n = n + 1;
       end
       if (in2_valid && n < DEPTH) begin
-        eh[wr] = in2_hdr; el[wr] = 0; edf[wr] = in2_df; edl[wr] = 1'b0; edp[wr] = in2_depth; ewr[wr] = 0; edone[wr] = 1'b1; eab[wr] = 0; ebase[wr] = wbase; et[wr] = cyc;
+        eh[wr] = in2_hdr; el[wr] = 0; edf[wr] = in2_df; edl[wr] = 1'b0; edp[wr] = in2_depth; ewr[wr] = 0; edone[wr] = 1'b1; eab[wr] = 0; ebase[wr] = wbase; et[wr] = tb_ps;
         wr = (wr + 1) % DEPTH; n = n + 1;
       end
       if (in_wr_en) begin
@@ -98,8 +112,8 @@ module usb3_hub_txq #(
       if (dbg && (in_valid || in2_valid || in_done || o_valid)) $display("DBG %m txq cyc=%0d in_valid=%0d in_done=%0d n=%0d ph=%0d o_ready=%0d room=%0d in_df=%0d in_depth=%0d o_depth=%0d", cyc, in_valid, in_done, n, ph, o_ready, room, in_df, in_depth, o_depth);
       // send the oldest
       case (ph)
-        0: if (n > 0 && o_ready) begin
-          o_valid <= 1'b1; o_hdr <= eh[rd]; o_len <= el[rd]; o_df <= edf[rd]; o_dl <= edl[rd] || (cyc - et[rd] > 150); o_depth <= edp[rd];
+        0: if (n > 0 && o_ready && (ewr[rd] >= need_of(rd) || edone[rd])) begin
+          o_valid <= 1'b1; o_hdr <= eh[rd]; o_len <= el[rd]; o_df <= edf[rd]; o_dl <= edl[rd] || (tb_ps - et[rd] > 300000); o_depth <= edp[rd];
           sent = 0; acc = 0; ph = (el[rd] != 0 && !edf[rd]) ? 1 : 2;
         end
         1: begin
@@ -126,6 +140,7 @@ endmodule
 
 module usb3_hub_copy (
   input  logic        pclk,
+  input  logic [63:0] tb_ps,
   input  logic        fw_req,
   input  logic [95:0] fw_hdr,
   input  logic [10:0] fw_len,
@@ -157,17 +172,19 @@ module usb3_hub_copy (
   // 0: idle, 1: waiting for the destination, 2: payload copy (one byte per clock, written two clocks later), 3: drain, 4: wait for the end of the source payload, 5: wait for fw_req to drop
   integer ph, i;
   logic       waited, dbg;
+  longint     t_in;
   integer     wd;
   logic [1:0] mode;
   logic       v1, v2;
   logic [10:0] a1, a2;
+  logic [7:0] d1;
   initial begin dbg = $test$plusargs("DBG"); ph = 0; i = 0; v1 = 0; v2 = 0; a1 = 0; a2 = 0; fw_addr = 0; fw_done = 0; fi_valid = 0; fi_hdr = 0; fi_len = 0; fi_df = 0; fi_dl = 0; fi_depth = 0; fi_wr_en = 0; fi_wr_addr = 0; fi_wr_data = 0; fi_abort = 0; want = 0; want_nd = 0; wake = 0; dfr = 0; waited = 0; mode = 0; wd = 0; n_fwd = 0; n_drop = 0; end
   always @(posedge pclk) begin
     fw_done <= 1'b0;
     fi_valid <= 1'b0;
     fi_wr_en <= v2;
     fi_wr_addr <= a2;
-    fi_wr_data <= fw_data;
+    fi_wr_data <= d1; d1 <= fw_data;
     v2 <= v1; a2 <= a1;
     v1 <= 1'b0;
     case (ph)
@@ -175,17 +192,16 @@ module usb3_hub_copy (
         fi_hdr <= fw_hdr; fi_len <= fw_len; fi_df <= fw_df; fi_dl <= fw_dl; fi_abort <= 1'b0;
         // fault 106: a deferred packet that goes through this hub carries the hub's own depth afterwards (DF and Hub Depth shall not be reset by a subsequent hub, Table 8-2: U3-H4)
         fi_depth <= (fault == 7'd106 && fw_df) ? hub_depth : fw_depth;
-        i = 0; ph = 1; want <= 1'b1; want_nd <= (fw_hdr[4:0] == 5'b00100); mode = dst_mode; waited = 0; dfr = 0; wd = 0;
+        i = 0; ph = 1; want <= 1'b1; want_nd <= (fw_hdr[4:0] == 5'b00100); mode = dst_mode; waited = 0; dfr = 0; wd = 0; t_in = tb_ps;
       end
       1: begin
         if (!(fi_ready && grant)) waited = 1;
         // fault 99: the hub initiates U0 entry 1.2 us late, not within tDownLinkStateChange (U3-H3)
-        if (fault == 7'd99 && wd < 600) wd = wd + 1;
-        wake <= (mode == 2'd2 || mode == 2'd3) && (fault != 7'd99 || wd >= 600);
+        wake <= (mode == 2'd2 || mode == 2'd3) && (fault != 7'd99 || tb_ps - t_in >= 1200000);
         if (mode == 2'd0) begin
           // routed to a disabled, nonexistent or not-up port: silently discarded together with its payload (Table 10-3)
           n_drop <= n_drop + 1; ph = 4; want <= 1'b0; i = 100000;
-        end else if (fault == 7'd97 && i < 200) i = i + 1;   // fault 97: 400 ns of extra delay in the hub, the packet not marked delayed (U3-H1)
+        end else if (fault == 7'd97 && tb_ps - t_in < 400000) begin end   // fault 97: 400 ns of extra delay in the hub, the packet not marked delayed (U3-H1)
         else if (fi_ready && grant) begin
           fi_valid <= 1'b1; i = 0; n_fwd <= n_fwd + 1; wake <= 1'b0;
           if (dbg) $display("DBG %m handoff len=%0d mode=%0d", fw_len, mode);
@@ -224,9 +240,13 @@ module usb3_hub #(
   parameter integer LDM_GAP   = 3000,
   parameter integer LDM_CAL   = 26,       // the pipeline of the upstream port in cycles (a round trip through the hub's own PIPE logic is no link delay)
   parameter integer WARM      = 50000000, // Warm Reset LFPS the downstream ports send (BH_PORT_RESET, a reset of the upstream link), cycles
-  parameter integer US_CYC    = 500       // PCLK cycles per microsecond (2000 ps at 5 GT/s): the unit of the U1 / U2 inactivity timers (10.4.1)
+  parameter integer NEG       = 0,        // README 7.49: a SuperSpeedPlus hub: the upstream port negotiates (it is Gen 2x1 capable), the downstream ports negotiate as far as DCAP and the upstream rate allow, the upstream arbiter is the one of 10.8.6
+  parameter integer DCAP      = 0         // downstream port capabilities, two bits per port (NEG): 0 Gen 1x1 only, 1 Gen 2x1, 2 Gen 2x2 (two lanes)
 ) (
   input  logic        pclk,
+  input  logic        cen_u,              // README 7.49: clock enable of the upstream port (its link's symbol rate) and of each downstream port, from the testbench (the PHY models take the same ones)
+  input  logic [NDP-1:0] cen_d,
+  input  logic [63:0] tb_ps,
   // upstream port PIPE (MAC side), lane 0
   output logic        reset_n,
   output logic [3:0]  power_down,
@@ -266,6 +286,32 @@ module usb3_hub #(
   input  logic [NDP-1:0]   d_rx_data_k,
   input  logic [NDP-1:0]   d_rx_elec_idle,
   input  logic [3*NDP-1:0] d_rx_status,
+  // 10 GT/s block pins of the downstream ports' lane 0 and lane 1 (PIPE Table 10-1 per-lane signals; Rate, Reset# and TxDataValid are shared and taken from lane 0)
+  output logic [NDP-1:0]   d_tx_start_block,
+  output logic [4*NDP-1:0] d_tx_sync_header,
+  output logic [NDP-1:0]   d_tx_data_valid,
+  output logic [NDP-1:0]   d_tx_ones_zeros,
+  input  logic [NDP-1:0]   d_rx_start_block,
+  input  logic [4*NDP-1:0] d_rx_sync_header,
+  input  logic [NDP-1:0]   d_rx_data_valid,
+  output logic [4*NDP-1:0] d_power_down1,
+  output logic [8*NDP-1:0] d_tx_data1,
+  output logic [NDP-1:0]   d_tx_data_k1,
+  output logic [NDP-1:0]   d_tx_elec_idle1,
+  output logic [NDP-1:0]   d_tx_detect_rx1,
+  output logic [NDP-1:0]   d_rx_termination1,
+  output logic [NDP-1:0]   d_rx_polarity1,
+  output logic [NDP-1:0]   d_tx_start_block1,
+  output logic [4*NDP-1:0] d_tx_sync_header1,
+  input  logic [NDP-1:0]   d_phy_status1,
+  input  logic [NDP-1:0]   d_rx_valid1,
+  input  logic [8*NDP-1:0] d_rx_data1,
+  input  logic [NDP-1:0]   d_rx_data_k1,
+  input  logic [NDP-1:0]   d_rx_elec_idle1,
+  input  logic [3*NDP-1:0] d_rx_status1,
+  input  logic [NDP-1:0]   d_rx_start_block1,
+  input  logic [4*NDP-1:0] d_rx_sync_header1,
+  input  logic [NDP-1:0]   d_rx_data_valid1,
   input  logic [6:0]  fault,
   output logic [31:0] n_down, n_up
 );
@@ -330,8 +376,15 @@ module usb3_hub #(
   wire [4*NDP-1:0]  d_pls;
   wire [5*NDP-1:0]  d_st;
   wire [NDP-1:0]    d_hot, d_wake;
-  wire [NDP-1:0]    unused_sb_d, unused_valid_d, unused_oz_d;
-  wire [4*NDP-1:0]  unused_sh_d;
+  wire [16:0]       u_spd;                  // {Gen 2, raw Mb/s} of the upstream port and of each downstream port (usb3_dev_pipe spd_o)
+  wire [17*NDP-1:0] d_spd;
+  // data rate of a link in Mb/s (8b/10b: 4/5 of the line rate, 128b/132b: 32/33) and the arbitration weight of 10.8.6.1 (line rate / 1.25 Gb/s)
+  function automatic integer drate(input [16:0] s);
+    drate = s[16] ? (s[15:0] * 32) / 33 : (s[15:0] * 4) / 5;
+  endfunction
+  function automatic integer aweight(input [16:0] s);
+    aweight = s[15:0] / 1250;
+  endfunction
   wire [3:0]        dummy_nibble;
 
   wire [7:0]  hub_conn_v = {{(8-NDP){1'b0}}, d_conn};
@@ -347,15 +400,18 @@ module usb3_hub #(
   wire [NDP-1:0] up_act = hub_power[NDP-1:0] & d_en;
   logic [NDP-1:0] prop_wait;
   wire [NDP-1:0] hot_started;
-  integer prop_t, hd_cnt;
-  initial begin prop_wait = 0; prop_t = 0; hd_cnt = 0; end
+  integer prop_t;
+  logic   hd_arm;
+  longint hd_t;
+  initial begin prop_wait = 0; prop_t = 0; hd_arm = 0; hd_t = 0; end
+  wire hd_fire = (fault == 7'd111) && hd_arm && (tb_ps >= hd_t);
   always @(posedge pclk) begin
     rst_prev <= hub_reset;
-    hot_pulse <= (hub_reset[NDP-1:0] & ~rst_prev[NDP-1:0]) | ((u_ev[1] && fault != 7'd111) ? up_act : {NDP{1'b0}}) | ((fault == 7'd111 && hd_cnt == 1) ? up_act : {NDP{1'b0}}) | ((u_ev[2] && fault == 7'd112) ? up_act : {NDP{1'b0}})
+    hot_pulse <= (hub_reset[NDP-1:0] & ~rst_prev[NDP-1:0]) | ((u_ev[1] && fault != 7'd111) ? up_act : {NDP{1'b0}}) | (hd_fire ? up_act : {NDP{1'b0}}) | ((u_ev[2] && fault == 7'd112) ? up_act : {NDP{1'b0}})
                  | ((u_rq_v && u_rq_sel == 8'd28 && fault == 7'd109 && u_rq_port < NDP) ? ({{(NDP-1){1'b0}}, 1'b1} << u_rq_port) : {NDP{1'b0}});
     // fault 111: the downstream ports start their Hot Reset 6 us late, after the upstream link is in U0 again (U3-H9)
     if (fault == 7'd111) begin
-      if (u_ev[1]) hd_cnt <= 3000; else if (hd_cnt != 0) hd_cnt <= hd_cnt - 1;
+      if (u_ev[1]) begin hd_arm <= 1'b1; hd_t <= tb_ps + 6000000; end else if (hd_fire) hd_arm <= 1'b0;
     end
     if (u_ev[1] && fault != 7'd111) begin prop_wait <= up_act; prop_t <= 0; end
     else begin
@@ -373,8 +429,8 @@ module usb3_hub #(
   assign u_hold = 1'b0;
   assign d_hot = hot_pulse;
 
-  usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .HUB(1), .NDP(NDP), .WARM_DET(WARM_DET), .LDM(LDM), .LDM_GAP(LDM_GAP), .LDM_CAL(LDM_CAL)) up (
-    .pclk(pclk), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
+  usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .HUB(1), .NDP(NDP), .WARM_DET(WARM_DET), .LDM(LDM), .LDM_GAP(LDM_GAP), .LDM_CAL(LDM_CAL), .NEG(NEG)) up (
+    .pclk(pclk), .cen(cen_u), .tb_ps(tb_ps), .cap_lim(1'b1), .spd_o(u_spd), .reset_n(reset_n), .power_down(power_down), .tx_data(tx_data), .tx_data_k(tx_data_k), .tx_elec_idle(tx_elec_idle),
     .tx_detect_rx(tx_detect_rx), .rx_termination(rx_termination), .rx_polarity(rx_polarity),
     .rate(rate), .tx_start_block(tx_start_block), .tx_sync_header(tx_sync_header), .tx_data_valid(tx_data_valid), .tx_ones_zeros(tx_ones_zeros),
     .phy_status(phy_status), .rx_valid(rx_valid), .rx_data(rx_data), .rx_data_k(rx_data_k), .rx_elec_idle(rx_elec_idle), .rx_status(rx_status),
@@ -394,15 +450,16 @@ module usb3_hub #(
 
   genvar p;
   generate for (p = 0; p < NDP; p = p + 1) begin : g_dsp
-    usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .DSP(1), .WARM_TX((WARM != 0) ? WARM : 50000000)) down (
-      .pclk(pclk), .reset_n(d_reset_n[p]), .power_down(d_power_down[4*p +: 4]), .tx_data(d_tx_data[8*p +: 8]), .tx_data_k(d_tx_data_k[p]), .tx_elec_idle(d_tx_elec_idle[p]),
+    localparam integer DC = (NEG != 0) ? ((DCAP >> (2 * p)) & 3) : 0;
+    usb3_dev_pipe #(.TSEQ_SETS(TSEQ_SETS), .QUIET(QUIET), .POLL_TO(POLL_TO), .ACT_TO(ACT_TO), .DSP(1), .WARM_TX((WARM != 0) ? WARM : 50000000), .NEG(NEG), .CAP2((DC != 0) ? 1 : 0), .X2((DC == 2) ? 1 : 0)) down (
+      .pclk(pclk), .cen(cen_d[p]), .tb_ps(tb_ps), .cap_lim(u_spd[16]), .spd_o(d_spd[17*p +: 17]), .reset_n(d_reset_n[p]), .power_down(d_power_down[4*p +: 4]), .tx_data(d_tx_data[8*p +: 8]), .tx_data_k(d_tx_data_k[p]), .tx_elec_idle(d_tx_elec_idle[p]),
       .tx_detect_rx(d_tx_detect_rx[p]), .rx_termination(d_rx_termination[p]), .rx_polarity(d_rx_polarity[p]),
-      .rate(d_rate[4*p +: 4]), .tx_start_block(unused_sb_d[p]), .tx_sync_header(unused_sh_d[4*p +: 4]), .tx_data_valid(unused_valid_d[p]), .tx_ones_zeros(unused_oz_d[p]),
+      .rate(d_rate[4*p +: 4]), .tx_start_block(d_tx_start_block[p]), .tx_sync_header(d_tx_sync_header[4*p +: 4]), .tx_data_valid(d_tx_data_valid[p]), .tx_ones_zeros(d_tx_ones_zeros[p]),
       .phy_status(d_phy_status[p]), .rx_valid(d_rx_valid[p]), .rx_data(d_rx_data[8*p +: 8]), .rx_data_k(d_rx_data_k[p]), .rx_elec_idle(d_rx_elec_idle[p]), .rx_status(d_rx_status[3*p +: 3]),
-      .rx_start_block(1'b0), .rx_sync_header(4'b0000), .rx_data_valid(1'b1),
-      .power_down1(), .tx_data1(), .tx_data_k1(), .tx_elec_idle1(), .tx_detect_rx1(), .rx_termination1(), .rx_polarity1(),
-      .phy_status1(1'b0), .rx_valid1(1'b0), .rx_data1(8'h00), .rx_data_k1(1'b0), .rx_elec_idle1(1'b1), .rx_status1(3'b000),
-      .tx_start_block1(), .tx_sync_header1(), .rx_start_block1(1'b0), .rx_sync_header1(4'b0000), .rx_data_valid1(1'b0),
+      .rx_start_block(d_rx_start_block[p]), .rx_sync_header(d_rx_sync_header[4*p +: 4]), .rx_data_valid(d_rx_data_valid[p]),
+      .power_down1(d_power_down1[4*p +: 4]), .tx_data1(d_tx_data1[8*p +: 8]), .tx_data_k1(d_tx_data_k1[p]), .tx_elec_idle1(d_tx_elec_idle1[p]), .tx_detect_rx1(d_tx_detect_rx1[p]), .rx_termination1(d_rx_termination1[p]), .rx_polarity1(d_rx_polarity1[p]),
+      .phy_status1(d_phy_status1[p]), .rx_valid1(d_rx_valid1[p]), .rx_data1(d_rx_data1[8*p +: 8]), .rx_data_k1(d_rx_data_k1[p]), .rx_elec_idle1(d_rx_elec_idle1[p]), .rx_status1(d_rx_status1[3*p +: 3]),
+      .tx_start_block1(d_tx_start_block1[p]), .tx_sync_header1(d_tx_sync_header1[4*p +: 4]), .rx_start_block1(d_rx_start_block1[p]), .rx_sync_header1(d_rx_sync_header1[4*p +: 4]), .rx_data_valid1(d_rx_data_valid1[p]),
       .fault((fault == 7'd92 || fault == 7'd94 || fault == 7'd100 || fault == 7'd118) ? fault : 7'd0),
       .fw_req(d_fw_req[p]), .fw_hdr(d_fw_hdr[96*p +: 96]), .fw_len(d_fw_len[11*p +: 11]), .fw_df(d_fw_df[p]), .fw_dl(d_fw_dl[p]), .fw_depth(d_fw_depth[3*p +: 3]), .fw_port(),
       .fw_avail(d_fw_avail[11*p +: 11]), .fw_end(d_fw_end[p]), .fw_err(d_fw_err[p]), .fw_data(d_fw_data[8*p +: 8]), .fw_addr(d_fw_addr[11*p +: 11]), .fw_done(d_fw_done[p]),
@@ -419,8 +476,12 @@ module usb3_hub #(
   // timers run twice too fast (an entry before the timeout, U3-H8); fault 108: they never fire (the entry never comes, U3-H8).
   logic [7:0] u1to [0:NDP-1];
   logic [7:0] u2to [0:NDP-1];
-  integer     tcnt [0:NDP-1];
-  integer     tp, thr1, thr2;
+  longint     tcnt [0:NDP-1];             // ps since the last packet (README 7.49: the hub's clock is a fast common one, not a symbol clock)
+  logic       tf1 [0:NDP-1];
+  logic       tf2 [0:NDP-1];
+  longint     t_last;
+  integer     tp;
+  longint     thr1, thr2;
   // ---- U3 and remote wake (10.10, Table 10-19): while the upstream link is in U3 (or entering it) the downstream ports hold the wake-up of their links in U3 (DSP command 5); a remote wake that a
   // downstream port reports (event 3) makes the hub drive wake-up signaling on its upstream port (command 6 to the upstream port, within tHubPropRemoteWakeUpstream, 1 ms) and, once the upstream
   // link is back in U0, complete the wake-up of the downstream link (DSP command 3, a handshake within tHubDriveResume). With the upstream link not in U3 the downstream port answers the
@@ -429,18 +490,17 @@ module usb3_hub #(
   wire        up_u3 = (u_pls == 4'd3);
   logic       up_u3_q, rw_pend, f116_sent;
   logic [NDP-1:0] wake_seen;
-  integer     rw_t;
-  initial begin up_u3_q = 0; rw_pend = 0; f116_sent = 0; wake_seen = 0; rw_t = 0; u_cmd_v = 0; u_cmd = 0; end
-  initial begin for (tp = 0; tp < NDP; tp = tp + 1) begin u1to[tp] = 0; u2to[tp] = 0; tcnt[tp] = 0; end d_cmd_v = 0; d_cmd = 0; d_cmd_d = 0; t_go_v = 0; t_go = 0; end
+  longint     rw_t;
+  initial begin up_u3_q = 0; rw_pend = 0; f116_sent = 0; wake_seen = 0; rw_t = 0; u_cmd_v = 0; u_cmd = 0; t_last = 0; end
+  initial begin for (tp = 0; tp < NDP; tp = tp + 1) begin u1to[tp] = 0; u2to[tp] = 0; tcnt[tp] = 0; tf1[tp] = 0; tf2[tp] = 0; end d_cmd_v = 0; d_cmd = 0; d_cmd_d = 0; t_go_v = 0; t_go = 0; end
   always @(posedge pclk) begin
     t_go_v <= {NDP{1'b0}}; d_cmd_v <= {NDP{1'b0}}; u_cmd_v <= 1'b0;
     up_u3_q <= up_u3;
     if (up_u3 != up_u3_q && fault != 7'd116) for (tp = 0; tp < NDP; tp = tp + 1) begin d_cmd_v[tp] <= 1'b1; d_cmd[4*tp +: 4] <= 4'd5; d_cmd_d[8*tp +: 8] <= {7'd0, up_u3}; end
     if (fault == 7'd116 && !f116_sent) begin f116_sent <= 1'b1; for (tp = 0; tp < NDP; tp = tp + 1) begin d_cmd_v[tp] <= 1'b1; d_cmd[4*tp +: 4] <= 4'd5; d_cmd_d[8*tp +: 8] <= 8'd1; end end
-    for (tp = 0; tp < NDP; tp = tp + 1) if (d_ev[8*tp + 3] && up_u3) begin wake_seen[tp] <= 1'b1; rw_pend <= 1'b1; rw_t <= 0; end
+    for (tp = 0; tp < NDP; tp = tp + 1) if (d_ev[8*tp + 3] && up_u3) begin wake_seen[tp] <= 1'b1; rw_pend <= 1'b1; rw_t <= tb_ps; end
     if (rw_pend && up_u3) begin
-      rw_t <= rw_t + 1;
-      if (rw_t >= ((fault == 7'd115) ? 600000 : 0)) begin u_cmd_v <= 1'b1; u_cmd <= 4'd6; rw_pend <= 1'b0; end
+      if (tb_ps - rw_t >= ((fault == 7'd115) ? 1200000000 : 0)) begin u_cmd_v <= 1'b1; u_cmd <= 4'd6; rw_pend <= 1'b0; end
     end
     if (wake_seen != {NDP{1'b0}} && !up_u3 && u_pls == 4'd0) begin
       for (tp = 0; tp < NDP; tp = tp + 1) if (wake_seen[tp]) begin d_cmd_v[tp] <= 1'b1; d_cmd[4*tp +: 4] <= 4'd3; end
@@ -451,19 +511,20 @@ module usb3_hub #(
     if (u_rq_v && u_rq_sel == 8'hf0) for (tp = 0; tp < NDP; tp = tp + 1) begin d_cmd_v[tp] <= 1'b1; d_cmd[4*tp +: 4] <= 4'd7; d_cmd_d[8*tp +: 8] <= (fault == 7'd117) ? 8'd0 : u_rq_d; end
     if (u_rq_v && u_rq_port < NDP && u_rq_sel == 8'd28 && fault != 7'd109) begin d_cmd_v[u_rq_port] <= 1'b1; d_cmd[4*u_rq_port +: 4] <= 4'd2; end
     if (u_rq_v && u_rq_port < NDP && u_rq_sel != 8'hf0) begin
-      tcnt[u_rq_port] = 0;
+      tcnt[u_rq_port] = 0; tf1[u_rq_port] = 0; tf2[u_rq_port] = 0;
       if (u_rq_sel == 8'd23) u1to[u_rq_port] = u_rq_d;
       if (u_rq_sel == 8'd24) begin u2to[u_rq_port] = u_rq_d; d_cmd_v[u_rq_port] <= 1'b1; d_cmd[4*u_rq_port +: 4] <= 4'd1; d_cmd_d[8*u_rq_port +: 8] <= u_rq_d; end
     end
     for (tp = 0; tp < NDP; tp = tp + 1) begin
-      if (d_ev[8*tp] || d_pls[4*tp +: 4] != 4'd0 || (u_rq_v && u_rq_port == tp)) tcnt[tp] = 0; else tcnt[tp] = tcnt[tp] + 1;
-      thr1 = u1to[tp] * US_CYC; thr2 = u2to[tp] * 256 * US_CYC;
+      if (d_ev[8*tp] || d_pls[4*tp +: 4] != 4'd0 || (u_rq_v && u_rq_port == tp)) begin tcnt[tp] = 0; tf1[tp] = 0; tf2[tp] = 0; end else tcnt[tp] = tcnt[tp] + (tb_ps - t_last);
+      thr1 = u1to[tp] * 1000000; thr2 = u2to[tp] * 256 * 1000000;   // X us / Y x 256 us in ps
       if (fault == 7'd107) begin thr1 = thr1 / 2; thr2 = thr2 / 2; end
       if (fault != 7'd108) begin
-        if (u1to[tp] >= 8'd1 && u1to[tp] <= 8'd127 && tcnt[tp] == thr1 && d_pls[4*tp +: 4] == 4'd0) begin t_go_v[tp] <= 1'b1; t_go[3*tp +: 3] <= 3'd1; end
-        else if (u2to[tp] >= 8'd1 && u2to[tp] <= 8'd254 && tcnt[tp] == thr2 && d_pls[4*tp +: 4] == 4'd0) begin t_go_v[tp] <= 1'b1; t_go[3*tp +: 3] <= 3'd2; end
+        if (u1to[tp] >= 8'd1 && u1to[tp] <= 8'd127 && tcnt[tp] >= thr1 && !tf1[tp] && d_pls[4*tp +: 4] == 4'd0) begin tf1[tp] = 1; t_go_v[tp] <= 1'b1; t_go[3*tp +: 3] <= 3'd1; end
+        else if (u2to[tp] >= 8'd1 && u2to[tp] <= 8'd254 && tcnt[tp] >= thr2 && !tf2[tp] && d_pls[4*tp +: 4] == 4'd0) begin tf2[tp] = 1; t_go_v[tp] <= 1'b1; t_go[3*tp +: 3] <= 3'd2; end
       end
     end
+    t_last = tb_ps;
   end
 
   // ---- upstream -> downstream: one copy engine; the destination port is the route string nibble of the held packet (10.9.4.4.1)
@@ -483,7 +544,7 @@ module usb3_hub #(
   wire [1:0]  dn_mode = !dn_pw ? 2'd0 : (dn_pls == 4'd0 || dn_pls == 4'd8) ? 2'd1 : (dn_pls == 4'd1 || dn_pls == 4'd2) ? (dn_ping ? 2'd3 : 2'd2) : 2'd0;
   wire        c_dn_wake, c_dn_dfr;
   always @(posedge pclk) if (u_fw_req) dn_sel <= u_fw_port;
-  usb3_hub_copy c_down (.pclk(pclk), .fw_req(u_fw_req), .fw_hdr(u_fw_hdr), .fw_len(u_fw_len), .fw_df(u_fw_df), .fw_dl(u_fw_dl), .fw_depth(u_fw_depth), .fw_data(u_fw_data), .fw_addr(u_fw_addr),
+  usb3_hub_copy c_down (.pclk(pclk), .tb_ps(tb_ps), .fw_req(u_fw_req), .fw_hdr(u_fw_hdr), .fw_len(u_fw_len), .fw_df(u_fw_df), .fw_dl(u_fw_dl), .fw_depth(u_fw_depth), .fw_data(u_fw_data), .fw_addr(u_fw_addr),
     .fw_avail(u_fw_avail), .fw_end(u_fw_end), .fw_err(u_fw_err), .fw_done(u_fw_done),
     .fi_valid(c_dn_valid), .fi_hdr(c_dn_hdr), .fi_len(c_dn_len), .fi_df(c_dn_df), .fi_dl(c_dn_dl), .fi_depth(c_dn_depth), .fi_wr_en(c_dn_wr_en), .fi_wr_addr(c_dn_wr_addr), .fi_wr_data(c_dn_wr_data), .fi_abort(c_dn_abort),
     .fi_ready(dn_ready), .dst_mode(dn_mode), .hub_depth(u_depth), .grant(1'b1), .fault(fault), .want(c_dn_want), .want_nd(c_dn_nd), .wake(c_dn_wake), .dfr(c_dn_dfr), .n_fwd(n_down), .n_drop(n_dn_drop));
@@ -497,7 +558,7 @@ module usb3_hub #(
   wire [3:0]  dp_sel = (NDP >= 2 && dn_sel >= 4'd1 && dn_sel <= NDP) ? ((dn_sel == NDP) ? 4'd1 : dn_sel + 4'd1) : 4'd0;
   wire        dp_ready = (dp_sel >= 4'd1 && dp_sel <= NDP) ? d_fi_ready[dp_sel - 1] : 1'b0;
   wire        dp_req = u_fw_req && fault == 7'd98 && u_fw_hdr[4:0] == 5'b00100 && NDP >= 2;
-  usb3_hub_copy c_dup (.pclk(pclk), .fw_req(dp_req), .fw_hdr(u_fw_hdr), .fw_len(11'd0), .fw_df(u_fw_df), .fw_dl(u_fw_dl), .fw_depth(u_fw_depth), .fw_data(8'd0), .fw_addr(c_dp_addr),
+  usb3_hub_copy c_dup (.pclk(pclk), .tb_ps(tb_ps), .fw_req(dp_req), .fw_hdr(u_fw_hdr), .fw_len(11'd0), .fw_df(u_fw_df), .fw_dl(u_fw_dl), .fw_depth(u_fw_depth), .fw_data(8'd0), .fw_addr(c_dp_addr),
     .fw_avail(11'd0), .fw_end(1'b1), .fw_err(1'b0), .fw_done(),
     .fi_valid(c_dp_valid), .fi_hdr(c_dp_hdr), .fi_len(c_dp_len), .fi_df(c_dp_df), .fi_dl(c_dp_dl), .fi_depth(c_dp_depth), .fi_wr_en(c_dp_wr_en), .fi_wr_addr(c_dp_wr_addr), .fi_wr_data(c_dp_wr_data), .fi_abort(c_dp_abort),
     .fi_ready(dp_ready), .dst_mode(2'd1), .hub_depth(u_depth), .grant(1'b1), .fault(7'd0), .want(c_dp_want), .want_nd(c_dp_nd), .wake(), .dfr(), .n_fwd(c_dp_nf), .n_drop(c_dp_nd2));
@@ -505,7 +566,7 @@ module usb3_hub #(
   generate for (p = 0; p < NDP; p = p + 1) begin : g_dn
     wire dup = c_dp_valid && (dp_sel == p + 1);
     wire ooo = o_v && (o_port == p + 1);
-    usb3_hub_txq txq (.pclk(pclk),
+    usb3_hub_txq txq (.pclk(pclk), .tb_ps(tb_ps), .in_rate(drate(u_spd)), .dst_rate(drate(d_spd[17*p +: 17])),
       .in_valid(c_dn_valid && (dn_sel == p + 1)), .in_hdr(c_dn_hdr), .in_len(c_dn_len), .in_df(c_dn_df), .in_dl(c_dn_dl), .in_depth(c_dn_depth),
       .in_wr_en(c_dn_wr_en && (dn_sel == p + 1)), .in_wr_addr(c_dn_wr_addr), .in_wr_data(c_dn_wr_data),
       .in_done(u_fw_done && (dn_sel == p + 1)), .in_abort(c_dn_abort && (dn_sel == p + 1)),
@@ -514,12 +575,16 @@ module usb3_hub #(
       .o_valid(d_fi_valid[p]), .o_hdr(d_fi_hdr[96*p +: 96]), .o_len(d_fi_len[11*p +: 11]), .o_df(d_fi_df[p]), .o_dl(d_fi_dl[p]), .o_depth(d_fi_depth[3*p +: 3]),
       .o_wr_en(d_fi_wr_en[p]), .o_wr_addr(d_fi_wr_addr[11*p +: 11]), .o_wr_data(d_fi_wr_data[8*p +: 8]), .o_abort(d_fi_abort[p]),
       .o_ready(d_fi_ready[p]), .flush(!(d_pls[4*p +: 4] == 4'd0 || d_pls[4*p +: 4] == 4'd1 || d_pls[4*p +: 4] == 4'd2 || d_pls[4*p +: 4] == 4'd8)), .fault(fault));
-    // a packet waits in the Tx queue of a link in U1 / U2: the hub initiates U0 entry at once; fault 99: 1.2 us late (600 clocks, U3-H3)
-    logic [9:0] qw_wd;
-    initial qw_wd = 10'd0;
+    // a packet waits in the Tx queue of a link in U1 / U2: the hub initiates U0 entry at once; fault 99: 1.2 us late (U3-H3)
+    longint qw_t;
+    logic   qw_on;
+    initial begin qw_t = 0; qw_on = 0; end
     wire q_sleep = (q_cnt[4*p +: 4] != 4'd0 && (d_pls[4*p +: 4] == 4'd1 || d_pls[4*p +: 4] == 4'd2));
-    always @(posedge pclk) qw_wd <= q_sleep ? ((qw_wd < 10'd600) ? qw_wd + 10'd1 : qw_wd) : 10'd0;
-    assign d_wake[p]       = (c_dn_wake && (dn_sel == p + 1)) || (q_sleep && (fault != 7'd99 || qw_wd >= 10'd600));
+    always @(posedge pclk) begin
+      qw_on <= q_sleep;
+      if (q_sleep && !qw_on) qw_t <= tb_ps;
+    end
+    assign d_wake[p]       = (c_dn_wake && (dn_sel == p + 1)) || (q_sleep && (fault != 7'd99 || (qw_on && tb_ps - qw_t >= 1200000)));
   end endgenerate
 
   // ---- downstream -> upstream: one copy engine per downstream port; the upstream port takes one packet at a time (arbitration among the downstream ports and the hub controller
@@ -533,25 +598,85 @@ module usb3_hub #(
   wire  [NDP:0] e_done;
   assign e_done[NDP-1:0] = d_fw_done;
   logic [NDP:0] gnt;
-  integer gi;
+  integer gi, ci;
+  // README 7.49, 10.8.6: with a SuperSpeedPlus upstream link (NEG, Gen 2) the packet for the upstream port is chosen as the Upstream Controller does: a TP before any DP (the lowest port first, 10.8.6.2 leaves the
+  // order among ports open), an Interrupt / Isochronous DP before a Control / Bulk DP (simple round robin), the Control / Bulk DPs by selectPacket() (10.8.6.4.2: weighted round robin by the arbitration
+  // weights of the downstream links, link rate / 1.25 Gb/s), and the Arbitration Weight field of the header the hub sends upstream (DWORD 0 bits 20:5) is the port's weight, or the sum of the weights of all
+  // ports with a Control / Bulk DP buffered when there are several (10.8.7). A Gen 1 upstream link keeps the old order (TP first, then the lowest port). Fault 121: the round robin ignores the weights.
+  wire up_ssp = (NEG != 0) && u_spd[16];
+  integer arb_i, arb_cw, arb_rr, arb_g, arb_mx, arb_n, arb_pick, arb_k, arb_sum;
+  logic [NDP:0] c_tp, c_per, c_asy;
+  logic [15:0]  sel_aw;
+  logic         arb_open;
+  longint       arb_t0;
+  initial begin arb_open = 0; arb_t0 = 0; arb_i = -1; arb_cw = 0; arb_rr = NDP - 1; sel_aw = 0; gnt = 0; end
+  always @* begin
+    for (ci = 0; ci <= NDP; ci = ci + 1) begin
+      c_tp[ci]  = e_want[ci] && e_nd[ci];
+      c_per[ci] = e_want[ci] && !e_nd[ci] && (ci < NDP) && (e_hdr[96*ci + 44 +: 3] == 3'b101 || e_hdr[96*ci + 44 +: 3] == 3'b111);   // DW1 bits 14:12 of the held DPH: Interrupt / Isochronous
+      c_asy[ci] = e_want[ci] && !e_nd[ci] && !c_per[ci];
+    end
+  end
+  function automatic integer gcd2(input integer a, input integer b);
+    integer x, y, t;
+    begin x = a; y = b; while (y != 0) begin t = x % y; x = y; y = t; end gcd2 = x; end
+  endfunction
   always @(posedge pclk) begin
     if (gnt != {(NDP+1){1'b0}}) begin
       if ((gnt & e_want) == {(NDP+1){1'b0}}) gnt <= {(NDP+1){1'b0}};
-    end else begin
+    end else if (!up_ssp) begin
       // pick: non-data first
       // a TP before a data packet, the lowest port first (10.9.4.4.3: "prioritize a non-data header over a data packet header", otherwise not specified)
       for (gi = NDP; gi >= 0; gi = gi - 1) if (e_want[gi] && !e_nd[gi]) gnt <= ({(NDP+1){1'b0}} | (1 << gi));
       for (gi = NDP; gi >= 0; gi = gi - 1) if (e_want[gi] && e_nd[gi]) gnt <= ({(NDP+1){1'b0}} | (1 << gi));
+    end else if (e_want == {(NDP+1){1'b0}}) begin
+      arb_open <= 1'b0;
+    end else if (!arb_open) begin
+      // the candidate window (defined here): the Upstream Controller selects 120 ns after the first packet became a candidate, so that the packets of the other ports that arrive within it compete
+      // (10.8.4 allows the arbitration rules to delay a packet; the header is forwarded in well under tHubDelay, 400 ns)
+      arb_open <= 1'b1; arb_t0 <= tb_ps;
+    end else if (tb_ps - arb_t0 >= 120000) begin
+      arb_open <= 1'b0;
+      arb_pick = -1; sel_aw <= 16'd0;
+      if (c_tp != 0) begin
+        for (gi = NDP; gi >= 0; gi = gi - 1) if (c_tp[gi]) arb_pick = gi;
+      end else if (c_per != 0) begin
+        for (arb_k = 1; arb_k <= NDP && arb_pick < 0; arb_k = arb_k + 1) if (c_per[(arb_rr + arb_k) % NDP]) arb_pick = (arb_rr + arb_k) % NDP;
+        arb_rr = arb_pick;
+      end else begin
+        arb_n = 0; arb_sum = 0; arb_mx = 0; arb_g = 0;
+        for (gi = 0; gi < NDP; gi = gi + 1) if (c_asy[gi]) begin
+          arb_n = arb_n + 1; arb_sum = arb_sum + aweight(d_spd[17*gi +: 17]);
+          if (aweight(d_spd[17*gi +: 17]) > arb_mx) arb_mx = aweight(d_spd[17*gi +: 17]);
+          arb_g = gcd2(arb_g, aweight(d_spd[17*gi +: 17]));
+          arb_pick = gi;
+        end
+        if (arb_n == 1) begin
+          arb_i = arb_pick; arb_cw = aweight(d_spd[17*arb_pick +: 17]);
+        end else begin
+          arb_pick = -1;
+          for (arb_k = 0; arb_k < 4 * NDP + 4 && arb_pick < 0; arb_k = arb_k + 1) begin
+            arb_i = (arb_i + 1) % NDP;
+            if (arb_i == 0) begin
+              arb_cw = arb_cw - arb_g;
+              if (arb_cw <= 0) arb_cw = arb_mx;
+            end
+            if (c_asy[arb_i] && (fault == 7'd121 || aweight(d_spd[17*arb_i +: 17]) >= arb_cw)) arb_pick = arb_i;   // fault 121: the weights are ignored (a plain round robin, U3-H14)
+          end
+        end
+        sel_aw <= (arb_n > 1) ? arb_sum[15:0] : aweight(d_spd[17*arb_pick +: 17]);
+      end
+      if (arb_pick >= 0) gnt <= ({(NDP+1){1'b0}} | (1 << arb_pick));
     end
   end
   generate for (p = 0; p < NDP; p = p + 1) begin : g_up
-    usb3_hub_copy c_up (.pclk(pclk), .fw_req(d_fw_req[p]), .fw_hdr(d_fw_hdr[96*p +: 96]), .fw_len(d_fw_len[11*p +: 11]), .fw_df(d_fw_df[p]), .fw_dl(d_fw_dl[p]), .fw_depth(d_fw_depth[3*p +: 3]),
+    usb3_hub_copy c_up (.pclk(pclk), .tb_ps(tb_ps), .fw_req(d_fw_req[p]), .fw_hdr(d_fw_hdr[96*p +: 96]), .fw_len(d_fw_len[11*p +: 11]), .fw_df(d_fw_df[p]), .fw_dl(d_fw_dl[p]), .fw_depth(d_fw_depth[3*p +: 3]),
       .fw_data(d_fw_data[8*p +: 8]), .fw_addr(d_fw_addr[11*p +: 11]), .fw_avail(d_fw_avail[11*p +: 11]), .fw_end(d_fw_end[p]), .fw_err(d_fw_err[p]), .fw_done(d_fw_done[p]),
       .fi_valid(e_valid[p]), .fi_hdr(e_hdr[96*p +: 96]), .fi_len(e_len[11*p +: 11]), .fi_df(e_df[p]), .fi_dl(e_dl[p]), .fi_depth(e_depth[3*p +: 3]),
       .fi_wr_en(e_wr_en[p]), .fi_wr_addr(e_wr_addr[11*p +: 11]), .fi_wr_data(e_wr_data[8*p +: 8]), .fi_abort(e_abort[p]),
       .fi_ready(qu_room), .dst_mode(2'd1), .hub_depth(u_depth), .grant(gnt[p]), .fault((fault == 7'd97) ? 7'd0 : fault), .want(e_want[p]), .want_nd(e_nd[p]), .wake(), .dfr(), .n_fwd(e_nfwd[32*p +: 32]), .n_drop(e_ndrop[32*p +: 32]));
   end endgenerate
-  usb3_hub_copy c_def (.pclk(pclk), .fw_req(u_fw_req && dn_mode == 2'd2), .fw_hdr(u_fw_hdr), .fw_len(11'd0), .fw_df(1'b1), .fw_dl(1'b0), .fw_depth((fault == 7'd103) ? u_depth + 3'd1 : u_depth),   // fault 103: the deferred copy carries the wrong hub depth (U3-H4)
+  usb3_hub_copy c_def (.pclk(pclk), .tb_ps(tb_ps), .fw_req(u_fw_req && dn_mode == 2'd2), .fw_hdr(u_fw_hdr), .fw_len(11'd0), .fw_df(1'b1), .fw_dl(1'b0), .fw_depth((fault == 7'd103) ? u_depth + 3'd1 : u_depth),   // fault 103: the deferred copy carries the wrong hub depth (U3-H4)
     .fw_data(8'd0), .fw_addr(),
     .fw_avail(11'd0), .fw_end(1'b1), .fw_err(1'b0), .fw_done(e_done[NDP]),
     .fi_valid(e_valid[NDP]), .fi_hdr(e_hdr[96*NDP +: 96]), .fi_len(e_len[11*NDP +: 11]), .fi_df(e_df[NDP]), .fi_dl(e_dl[NDP]), .fi_depth(e_depth[3*NDP +: 3]),
@@ -564,15 +689,17 @@ module usb3_hub #(
   logic [10:0] m_len, m_wr_addr;
   logic [2:0]  m_depth;
   logic [7:0]  m_wr_data;
-  integer      mi;
+  integer      mi, m_rate;
   always @* begin
-    m_done = 0; m_valid = 0; m_df = 0; m_dl = 0; m_wr_en = 0; m_abort = 0; m_hdr = 0; m_len = 0; m_wr_addr = 0; m_depth = 0; m_wr_data = 0;
+    m_done = 0; m_valid = 0; m_df = 0; m_dl = 0; m_wr_en = 0; m_abort = 0; m_hdr = 0; m_len = 0; m_wr_addr = 0; m_depth = 0; m_wr_data = 0; m_rate = 0;
     for (mi = 0; mi <= NDP; mi = mi + 1) if (gnt[mi]) begin
       m_done = e_done[mi]; m_valid = e_valid[mi]; m_df = e_df[mi]; m_dl = e_dl[mi]; m_wr_en = e_wr_en[mi]; m_abort = e_abort[mi];
       m_hdr = e_hdr[96*mi +: 96]; m_len = e_len[11*mi +: 11]; m_wr_addr = e_wr_addr[11*mi +: 11]; m_depth = e_depth[3*mi +: 3]; m_wr_data = e_wr_data[8*mi +: 8];
+      if (mi < NDP) m_rate = drate(d_spd[17*mi +: 17]);
+      if (up_ssp && mi < NDP && c_asy[mi]) m_hdr[20:5] = sel_aw;   // 10.8.7: the Arbitration Weight of a Control / Bulk DPH going upstream
     end
   end
-  usb3_hub_txq txq_up (.pclk(pclk),
+  usb3_hub_txq txq_up (.pclk(pclk), .tb_ps(tb_ps), .in_rate(m_rate), .dst_rate(drate(u_spd)),
     .in_valid(m_valid), .in_hdr(m_hdr), .in_len(m_len), .in_df(m_df), .in_dl(m_dl), .in_depth(m_depth),
     .in_wr_en(m_wr_en), .in_wr_addr(m_wr_addr), .in_wr_data(m_wr_data), .in_done(m_done), .in_abort(m_abort),
     .in2_valid(1'b0), .in2_hdr(96'd0), .in2_df(1'b0), .in2_depth(3'd0),

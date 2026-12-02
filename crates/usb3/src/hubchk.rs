@@ -233,6 +233,13 @@ fn is_ping(dw: &[u32; 3]) -> bool {
 }
 
 impl HubChecker {
+    /// The hub's upstream port runs SuperSpeedPlus and its downstream links have these speeds (Mb/s, one per port; README 7.49: a Gen 2 hub's ports train at their own rates, so they change at run
+    /// time): the arbitration of 10.8.6 is judged with the weights of 10.8.6.1. An empty list: the upstream link is not SuperSpeedPlus, nothing is judged.
+    pub fn set_ssp(&mut self, mbps: &[u32]) {
+        self.cfg.port_mbps = mbps.to_vec();
+        self.arb.weights = mbps.iter().map(|m| crate::ssp::arbitration_weight(*m)).collect();
+    }
+
     pub fn new(cfg: HubCfg) -> HubChecker {
         let n = cfg.nports;
         let cfg_weights: Vec<u32> = cfg.port_mbps.iter().map(|m| crate::ssp::arbitration_weight(*m)).collect();
@@ -518,11 +525,16 @@ impl HubChecker {
         let per = cands(&|k| periodic(k));
         let asy = cands(&|k| ty(k) == TYPE_DP && !periodic(k));
         let ports = (0..n).filter(|&p| tp[p] || per[p] || asy[p]).count();
+        if ports < 1 {
+            return;
+        }
+        // the selection runs for every packet sent (selectPacket() step 3 follows a lone candidate: i and the current weight), the judgement needs a choice (README 7.49)
+        let sel = self.arb.select(&tp, &per, &asy);
         if ports < 2 {
             return;
         }
         self.arbitrations += 1;
-        if let Some((want, class)) = self.arb.select(&tp, &per, &asy) {
+        if let Some((want, class)) = sel {
             let got = self.up[i].port;
             let key = self.up[i].key;
             let got_class = if ty(&key) == TYPE_TP { crate::ssp::Class::Tp } else if periodic(&key) { crate::ssp::Class::Periodic } else { crate::ssp::Class::Async };

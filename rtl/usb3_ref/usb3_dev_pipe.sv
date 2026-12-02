@@ -180,6 +180,8 @@ module usb3_dev_pipe #(
   input  logic        fi_df, fi_dl,
   input  logic [2:0]  fi_depth,
   input  logic        fi_wr_en,
+  input  logic        fi_wr_en2,         // a second byte in the same clock: address fi_wr_addr + 1 (README 7.49: a Gen 2x2 port sends 2.4 bytes per ns, one byte per hub clock is not enough)
+  input  logic [7:0]  fi_wr_data2,
   input  logic [10:0] fi_wr_addr,
   input  logic [7:0]  fi_wr_data,
   output logic        fi_ready,
@@ -426,6 +428,8 @@ module usb3_dev_pipe #(
   logic [23:0] hub_go_r;
   logic [7:0]  hub_go_vr;
   logic        fi_abort_s;
+  logic [7:0]  rdone_lat;
+  initial rdone_lat = 8'd0;
   logic        fi_lat;                       // fi_valid seen since the last enabled edge (README 7.49)
   logic        cen_q;                        // the enable of the previous edge: the pulses of the port last one PCLK
   logic        itp_o_v_r, rdone_o_r, fw2_v_r, hub_req_v_r;
@@ -3035,7 +3039,9 @@ module usb3_dev_pipe #(
     if (fw_done) fw_done_s = 1;
     if (fi_valid) begin fi_lat = 1'b1; fi_crc = 32'hffffffff; tx_dpp_crc = 32'h0; fi_abort_s = 1'b0; end
     if (fi_wr_en) begin tx_dpp[fi_wr_addr] = fi_wr_data; fi_crc = crc32_byte(fi_crc, fi_wr_data); tx_dpp_crc = rev32(~fi_crc); end
+    if (fi_wr_en2) begin tx_dpp[fi_wr_addr + 11'd1] = fi_wr_data2; fi_crc = crc32_byte(fi_crc, fi_wr_data2); tx_dpp_crc = rev32(~fi_crc); end
     if (fi_abort) fi_abort_s = 1'b1;
+    if (HUB != 0) rdone_lat = rdone_lat | hub_rdone;   // the end of a downstream port's reset is a one-clock pulse of the hub: held until the port's next enabled edge
     if (DSP != 0 && hub_hot) hot_pend = 1;
     if (DSP != 0 && hub_cmd_v && hub_cmd == 4'd1) begin u2lmp_pend = 1; u2lmp_val = hub_cmd_d; end
     if (DSP != 0 && hub_cmd_v && hub_cmd == 4'd2) warm_req = 1;
@@ -3060,9 +3066,9 @@ module usb3_dev_pipe #(
       for (k_i = 0; k_i < NDP; k_i = k_i + 1) begin
         if (hub_conn[k_i] != hp_pconn[k_i] && !ps_rst[k_i]) pc_conn[k_i] = 1;   // the link of a port in the reset that a request started passes through Rx.Detect: no C_PORT_CONNECTION (README 7.48)
         if (hub_en[k_i] && !hp_pen[k_i] && !ps_rst[k_i]) pc_link[k_i] = 1;
-        if (hub_rdone[k_i] && ps_rst[k_i]) begin ps_rst[k_i] = 0; if (ps_bh[k_i]) pc_bh[k_i] = 1; else pc_reset[k_i] = 1; ps_bh[k_i] = 0; end
+        if (rdone_lat[k_i] && ps_rst[k_i]) begin ps_rst[k_i] = 0; if (ps_bh[k_i]) pc_bh[k_i] = 1; else pc_reset[k_i] = 1; ps_bh[k_i] = 0; end
       end
-      hp_pconn = hub_conn; hp_pen = hub_en;
+      hp_pconn = hub_conn; hp_pen = hub_en; rdone_lat = 8'd0;
     end
     if (st != S_UX) wake_ev_sent = 0;
     rdone_o_r <= rdone_r; rdone_r = 0;

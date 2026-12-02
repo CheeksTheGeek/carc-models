@@ -40,6 +40,18 @@ fn control_and_bulk_data_packets_leave_in_proportion_to_the_port_weights() {
     assert_eq!(a.select(&[false; 3], &[false; 3], &[false; 3]), None);
 }
 
+/// The Carcilator scenario of `hg2m` (README 7.49): a Gen 1 port (weight 4) below the lower index and a Gen 2x2 port (weight 16) above it, a data packet waiting on each: the weighted round robin
+/// serves the heavier port first, a round robin that ignores the weights (RTL fault 121) the lower port; so the fault run cannot pass `U3-H14`.
+#[test]
+fn the_hg2m_scenario_tells_the_weighted_round_robin_from_a_plain_one() {
+    let mut a = UpArbiter::new(vec![arbitration_weight(5_000), arbitration_weight(20_000)]);
+    assert_eq!(a.weights, [4, 16]);
+    assert_eq!(a.select(&[false; 2], &[false; 2], &[true, true]), Some((1, Class::Async)));
+    // a plain round robin starts at port 0
+    let mut plain = UpArbiter::new(vec![1, 1]);
+    assert_eq!(plain.select(&[false; 2], &[false; 2], &[true, true]), Some((0, Class::Async)));
+}
+
 #[test]
 fn a_tp_goes_before_every_dp_and_a_periodic_dp_before_a_bulk_dp() {
     let mut a = UpArbiter::new(vec![4, 4]);

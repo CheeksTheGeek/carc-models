@@ -263,6 +263,10 @@ struct DownRig {
     ov: [PhySigs; 2],
     /// Pin `l<i>_cen` (input) of the link.
     cen: usize,
+    /// Counters for the PASS line: the link had a partner, it ran at 10 GT/s, it ran with two lanes.
+    conn_seen: bool,
+    g2_seen: bool,
+    x2_seen: bool,
 }
 
 fn idx_in(init: &Init<'_>, n: &str) -> usize {
@@ -488,6 +492,7 @@ pub struct Usb3PipeHost {
     g2_out: bool,
     now_ps: u64,
     trace: bool,
+    hub_trace: bool,
     host_delay: u64,
     neg: bool,
     g2_seen: bool,
@@ -727,6 +732,10 @@ impl Foreign for Usb3PipeHost {
                 for port in 1..=ndp {
                     js.push(setup(0xa3, 0, 0, port as u16, 4));
                     js.push(Job::ExpectIn(ps(5 << 5, 0)));
+                    // SetPortFeature(PORT_RESET) of a port that is not powered does nothing (10.16.2.10; Hub Compliance Tests TD 10.14): the status is the same afterwards
+                    js.push(setup(0x23, 3, u16::from(PORT_RESET), port as u16, 0));
+                    js.push(setup(0xa3, 0, 0, port as u16, 4));
+                    js.push(Job::ExpectIn(ps(5 << 5, 0)));
                     js.push(setup(0x23, 3, u16::from(PORT_POWER), port as u16, 0));
                 }
                 // the downstream links come up (Rx.Detect, Polling, U0: about 320 us in the scaled configuration) after the ports are powered
@@ -806,7 +815,7 @@ impl Foreign for Usb3PipeHost {
                 let hub_route: u32 = (0..hubs - 1).map(|j| 1u32 << (4 * j)).sum();
                 host.jobs.push_back(Job::SetTarget { route: hub_route, addr: hub_addr as u8 });
                 host.jobs.push_back(setup(0x23, 3, u16::from(BH_PORT_RESET), 1, 0));
-                host.jobs.push_back(Job::Delay(host.mac.cfg.ns(700_000)));
+                host.jobs.push_back(Job::Delay(host.mac.cfg.ns(if hubg2 { 3_000_000 } else { 700_000 })));
                 host.jobs.push_back(setup(0xa3, 0, 0, 1, 4));
                 host.jobs.push_back(Job::ExpectIn(ps(up, PC_BH_RESET)));
                 host.jobs.push_back(setup(0x23, 1, u16::from(C_BH_PORT_RESET), 1, 0));
@@ -830,7 +839,7 @@ impl Foreign for Usb3PipeHost {
                         setup(0x20, 12, 0, 0, 0),
                         setup(0x00, 9, 1, 0, 0),
                         setup(0x23, 3, u16::from(PORT_POWER), 1, 0),
-                        Job::Delay(host.mac.cfg.ns(if warm_reset { 900_000 } else { 400_000 })),
+                        Job::Delay(host.mac.cfg.ns(if hubg2 { 3_000_000 } else if warm_reset { 900_000 } else { 400_000 })),
                     ] {
                         host.jobs.push_back(j);
                     }
@@ -1187,6 +1196,7 @@ impl Foreign for Usb3PipeHost {
             g2_out: false,
             now_ps: 0,
             trace: init.test_plusarg("USB3_TRACE"),
+            hub_trace: init.test_plusarg("USB3_HUBTRACE"),
             host_delay: init.plusarg("USB3_HOSTDELAY=").and_then(|v| v.parse().ok()).unwrap_or(0),
             neg,
             g2_seen: false,
@@ -1236,6 +1246,9 @@ impl Foreign for Usb3PipeHost {
                     od: [PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() }; 2],
                     ov: [PhySigs { rx_elec_idle: true, phy_status: true, ..Default::default() }; 2],
                     cen: idx_in(init, &format!("l{li}_cen")),
+                    conn_seen: false,
+                    g2_seen: false,
+                    x2_seen: false,
                 }
             }).collect() },
             hubg2,
@@ -1373,6 +1386,9 @@ impl Foreign for Usb3PipeHost {
             }
             d.chk.feed_ps(0, t, lo_d);
             d.chk.feed_ps(1, t, lo_v);
+            d.conn_seen |= far_d && far_v;
+            d.g2_seen |= d.phy_d.rate() == 1;
+            d.x2_seen |= d.phy_d.lanes() == 2;
             d.ld = lo_d;
             d.lv = lo_v;
             d.od = od;
@@ -1413,6 +1429,17 @@ impl Usb3PipeHost {
         // the events of every link once (the link below a hub is the link above the next one: both checkers need them)
         let host_ev = self.lchk.take_hub_events();
         let link_ev: Vec<Vec<HubEv>> = self.down.iter_mut().map(|d| d.chk.take_hub_events()).collect();
+        if self.hub_trace {
+            // +USB3_HUBTRACE: every event the hub checkers get (the host link as link 99)
+            for e in &host_ev {
+                self.trace_log.push(format!("HUBEV link 99 {e:?}"));
+            }
+            for (li, v) in link_ev.iter().enumerate() {
+                for e in v {
+                    self.trace_log.push(format!("HUBEV link {li} {e:?}"));
+                }
+            }
+        }
         for h in 0..self.hubchk.len() {
             let up = if h == 0 { host_ev.clone() } else { link_ev[(h - 1) * nd].clone() };
             let mut evs: Vec<(usize, HubEv)> = up.into_iter().map(|e| (usize::MAX, e)).collect();
@@ -1716,9 +1743,9 @@ impl Usb3PipeHost {
             io.print(&format!("USB3 E2E FAIL [{}]: {why}{hub}\n", self.name));
         } else {
             io.print(&format!(
-                "USB3 E2E PASS [{}] controls={} bulk_out={} bulk_in={} u1_entries={} u2_entries={} ux_exits={} recoveries={} itps={} hp_tx={} hp_rx={} ux_phase={} u3_entries={} dev_ux_entries={} dev_exits={} notifs={} hot_resets={} warm_resets={} streams={} iso_intervals={} iso_out={} streams_out={} so_retries={} so_bursts={} neg={} gen2={} gen1={} x2={} fb={} x1_end={} scd_dev={} comp_pats={} train_dev={} lb_exits={} bcnt={} bdat={} probes={} ec={} pol={} hpol={} scr_off={} lb_blk={} lb_berr={} hubfwd={} ldm={} sin_streams={} sin_pkts={} sin_bursts={} sin_retries={} sin_deferred={} sl_bcnt={} sl_bdat={} sl_brst={} hub_fwd={} hub_def={} hub_itp={} hub_rst={} hub_abt={} hub_ns={} hub_pm={} hub_prop={} hub_map={} hub_arb={} cycles={} link_violations=0 pipe_violations=0\n",
+                "USB3 E2E PASS [{}] controls={} bulk_out={} bulk_in={} u1_entries={} u2_entries={} ux_exits={} recoveries={} itps={} hp_tx={} hp_rx={} ux_phase={} u3_entries={} dev_ux_entries={} dev_exits={} notifs={} hot_resets={} warm_resets={} streams={} iso_intervals={} iso_out={} streams_out={} so_retries={} so_bursts={} neg={} gen2={} gen1={} x2={} fb={} x1_end={} scd_dev={} comp_pats={} train_dev={} lb_exits={} bcnt={} bdat={} probes={} ec={} pol={} hpol={} scr_off={} lb_blk={} lb_berr={} hubfwd={} ldm={} sin_streams={} sin_pkts={} sin_bursts={} sin_retries={} sin_deferred={} sl_bcnt={} sl_bdat={} sl_brst={} hub_fwd={} hub_def={} hub_itp={} hub_rst={} hub_abt={} hub_ns={} hub_pm={} hub_prop={} hub_map={} hub_arb={} dn_conn={} dn_g2={} dn_x2={} dn_g1={} cycles={} link_violations=0 pipe_violations=0\n",
                 self.name, s.controls, s.bulk_out_bytes, s.bulk_in_bytes, m.u1_entries, m.u2_entries, m.ux_exits, m.recoveries, s.itps, m.hp_tx, m.hp_rx, self.ux_phase as u8,
-                m.u3_entries, (m.u1_entries + m.u2_entries + m.u3_entries).saturating_sub(m.lgo_tx), m.ux_exits.saturating_sub(m.exits_initiated), s.notifications.len(), s.hot_resets, s.warm_resets, s.streams, s.iso_intervals, s.iso_out_intervals, s.streams_out, s.so_retries, s.so_bursts, self.neg as u8, self.g2_seen as u8, (self.neg && !self.g2_seen) as u8, self.x2_seen as u8, m.fallbacks, (!self.host.mac.x2_on()) as u8, self.lchk.scd_count(1), self.lchk.comp_patterns(), self.lchk.attempts[1], m.lb_exits, self.host.mac.bert_reports().len(), self.host.mac.loopback().bdat_tx, self.host.mac.loopback().probes, self.host.mac.bert_reports().iter().copied().max().unwrap_or(0), self.pol_mask, m.polarity_fixes, m.scr_off, self.host.mac.loopback().g2_rx_ok, self.host.mac.loopback().g2_rx_err, self.rig.as_ref().map_or(0, |r| r.hub.stats.down_forwarded + r.hub.stats.up_forwarded), self.host.ldm_resp.answered, s.sin_streams, s.sin_pkts, s.sin_bursts, s.sin_retries, s.sin_deferred, self.host.mac.loopback().bcnt_tx, self.host.mac.loopback().bdat_rx, self.host.mac.loopback().brst_rx, self.hubchk.iter().map(|h| h.forwarded).sum::<u64>(), self.hubchk.iter().map(|h| h.deferred).sum::<u64>(), self.hubchk.iter().map(|h| h.itps).sum::<u64>(), self.hubchk.iter().map(|h| h.resets).sum::<u64>(), self.hubchk.iter().map(|h| h.aborted).sum::<u64>(), self.hubchk.iter().map(|h| h.max_delay_ps).max().unwrap_or(0) / 1000, self.hubchk.iter().map(|h| h.pm_entries).sum::<u64>(), self.hubchk.iter().map(|h| h.props).sum::<u64>(), self.hubchk.iter().map(|h| h.status_maps).sum::<u64>(), self.hubchk.iter().map(|h| h.arbitrations).sum::<u64>(), self.cyc
+                m.u3_entries, (m.u1_entries + m.u2_entries + m.u3_entries).saturating_sub(m.lgo_tx), m.ux_exits.saturating_sub(m.exits_initiated), s.notifications.len(), s.hot_resets, s.warm_resets, s.streams, s.iso_intervals, s.iso_out_intervals, s.streams_out, s.so_retries, s.so_bursts, self.neg as u8, self.g2_seen as u8, (self.neg && !self.g2_seen) as u8, self.x2_seen as u8, m.fallbacks, (!self.host.mac.x2_on()) as u8, self.lchk.scd_count(1), self.lchk.comp_patterns(), self.lchk.attempts[1], m.lb_exits, self.host.mac.bert_reports().len(), self.host.mac.loopback().bdat_tx, self.host.mac.loopback().probes, self.host.mac.bert_reports().iter().copied().max().unwrap_or(0), self.pol_mask, m.polarity_fixes, m.scr_off, self.host.mac.loopback().g2_rx_ok, self.host.mac.loopback().g2_rx_err, self.rig.as_ref().map_or(0, |r| r.hub.stats.down_forwarded + r.hub.stats.up_forwarded), self.host.ldm_resp.answered, s.sin_streams, s.sin_pkts, s.sin_bursts, s.sin_retries, s.sin_deferred, self.host.mac.loopback().bcnt_tx, self.host.mac.loopback().bdat_rx, self.host.mac.loopback().brst_rx, self.hubchk.iter().map(|h| h.forwarded).sum::<u64>(), self.hubchk.iter().map(|h| h.deferred).sum::<u64>(), self.hubchk.iter().map(|h| h.itps).sum::<u64>(), self.hubchk.iter().map(|h| h.resets).sum::<u64>(), self.hubchk.iter().map(|h| h.aborted).sum::<u64>(), self.hubchk.iter().map(|h| h.max_delay_ps).max().unwrap_or(0) / 1000, self.hubchk.iter().map(|h| h.pm_entries).sum::<u64>(), self.hubchk.iter().map(|h| h.props).sum::<u64>(), self.hubchk.iter().map(|h| h.status_maps).sum::<u64>(), self.hubchk.iter().map(|h| h.arbitrations).sum::<u64>(), self.down.iter().filter(|d| d.conn_seen).count(), self.down.iter().filter(|d| d.g2_seen).count(), self.down.iter().filter(|d| d.x2_seen).count(), self.down.iter().filter(|d| d.conn_seen && !d.g2_seen).count(), self.cyc
             ));
         }
         io.print(&format!("USB3 RULES [{}] {}\n", self.name, ids.join(" ")));

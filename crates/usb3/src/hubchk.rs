@@ -161,6 +161,8 @@ struct Port {
     reset_started: bool,
     reset_done: bool,
     lfps: Vec<(u64, u64)>,
+    /// SetPortFeature(PORT_POWER) was seen: a PORT_RESET of a port that is not powered does nothing (10.16.2.10, Hub Compliance Tests TD 10.14).
+    powered: bool,
 }
 
 /// The hub chapter checker of one hub.
@@ -216,7 +218,11 @@ pub struct HubChecker {
 
 /// The same packet: the three header words, except the Retry flag of a transaction packet (bit 6 of DW1: the protocol layer's, judged by `U3-S7`).
 fn same(a: &[u32; 3], b: &[u32; 3]) -> bool {
-    let m = if ty(a) == TYPE_TP { !0x40 } else { !0 };
+    let mut m = if ty(a) == TYPE_TP { !0x40 } else { !0 };
+    // 10.8.7: the transfer type field (DWORD 1 bits 14:12) of an ACK TP and of a data packet header is dropped by a SuperSpeedPlus hub on the way to a SuperSpeed port and put back on the way up (README 7.49)
+    if ty(a) == TYPE_DP || (ty(a) == TYPE_TP && a[1] & 15 == crate::hdr::SUB_ACK as u32) {
+        m &= !0x7000;
+    }
     a[0] == b[0] && a[1] & m == b[1] & m && a[2] == b[2]
 }
 
@@ -432,7 +438,11 @@ impl HubChecker {
                     if ty(&dw) == TYPE_DP && route_nibble(&dw, self.cfg.depth) == 0 && *len == 8 && data.len() >= 8 {
                         let (bm, req, wv, wi) = (data[0], data[1], u16::from_le_bytes([data[2], data[3]]), u16::from_le_bytes([data[4], data[5]]));
                         let port = usize::from(wi as u8).wrapping_sub(1);
-                        if bm == 0x23 && req == 3 && (wv == 4 || wv == 28) && port < self.cfg.nports {
+                        if bm == 0x23 && req == 3 && wv == 8 && port < self.cfg.nports {
+                            self.ports[port].powered = true;
+                        } else if bm == 0x23 && req == 1 && wv == 8 && port < self.cfg.nports {
+                            self.ports[port].powered = false;
+                        } else if bm == 0x23 && req == 3 && (wv == 4 || wv == 28) && port < self.cfg.nports && self.ports[port].powered {
                             let t = e_t(e);
                             let p = &mut self.ports[port];
                             p.reset_req = Some(t);
@@ -827,7 +837,8 @@ impl HubChecker {
         while i < self.up.len() {
             if now > self.up[i].t1 + FORWARD_WINDOW_PS {
                 let p = self.up[i].port;
-                self.flag(Rule::HubRoute, now, format!("a packet of port {} was not forwarded upstream within 25 us", p + 1));
+                let k = self.up[i].key;
+                self.flag(Rule::HubRoute, now, format!("a packet of port {} was not forwarded upstream within 25 us (header {:08x?})", p + 1, k));
                 self.up.remove(i);
             } else {
                 i += 1;

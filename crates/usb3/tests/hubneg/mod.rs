@@ -39,6 +39,9 @@ pub fn hub() -> HubChecker {
     let mut h = HubChecker::new(cfg());
     for p in 0..2 {
         h.down_event(p, &HubEv::Link { t: 0, kind: LinkKind::U0 });
+        // SetPortFeature(PORT_POWER) of the port: a PORT_RESET of an unpowered port does nothing (Hub Compliance Tests TD 10.14)
+        h.up_event(&hp(0, 10_000 + 100_000 * p as u64, dp(0, 8)));
+        h.up_event(&dpp(0, 50_000 + 100_000 * p as u64, &[0x23, 3, 8, 0, p as u8 + 1, 0, 0, 0], true, false));
     }
     h
 }
@@ -309,7 +312,7 @@ pub fn ssp_arbitration(order: &[usize], tp_late: bool) -> Vec<&'static str> {
     let mut seqs = [0u32; 3];
     for p in 0..3 {
         for k in 0..4u32 {
-            let dw = [TYPE_DP | (5 << 25) | ((p as u32 + 1) << 5), (k) | (1 << 7) | (1 << 8), 0];
+            let dw = [TYPE_DP | (5 << 25) | ((p as u32 + 1) << 5), (k + 8 * p as u32) | (1 << 7) | (1 << 8), 0];
             h.down_event(p, &hp_m(1, 1_000_000 + 10_000 * (4 * p as u64 + u64::from(k)), dw, false, false, 0));
         }
     }
@@ -320,7 +323,7 @@ pub fn ssp_arbitration(order: &[usize], tp_late: bool) -> Vec<&'static str> {
     for &p in order {
         let k = seqs[p];
         seqs[p] += 1;
-        let dw = [TYPE_DP | (5 << 25) | ((p as u32 + 1) << 5), k | (1 << 7) | (1 << 8), 0];
+        let dw = [TYPE_DP | (5 << 25) | ((p as u32 + 1) << 5), (k + 8 * p as u32) | (1 << 7) | (1 << 8), 0];
         h.up_event(&hp_m(1, t, dw, false, true, 0));
         t += 200_000;
     }

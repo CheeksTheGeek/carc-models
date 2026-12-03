@@ -199,6 +199,7 @@ impl SidePorts {
 }
 
 /// The PHY of one side of a link below an RTL hub: one lane, or two (`LNK2`, README 7.49).
+#[allow(clippy::large_enum_variant)]
 enum LinkPhy {
     One(Phy),
     Two(Phy2),

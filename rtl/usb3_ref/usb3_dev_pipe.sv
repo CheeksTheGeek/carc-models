@@ -241,6 +241,7 @@ module usb3_dev_pipe #(
   // the last Compliance Mode pattern (7.5.5.1): a Gen 2 capable port runs CP0..CP16 (CP9..CP16 at 10 GT/s), a Gen 1 port CP0..CP8
   localparam integer COMP_MAX = (NEG != 0 && CAP2 != 0) ? 16 : 8;
   localparam integer HUB_PHY_CYC = 10;
+  localparam integer HUB_PHY_CYC_G2 = 6;
   localparam integer WHUB_UNITS = 50;   // wHubDelay 400 ns in units of 8 ns
   localparam [10:0] LC_GO1 = 11'h201, LC_LPMA = 11'h380;
   localparam [10:0] LC_GOOD0 = 11'h000, LC_LCRD0 = 11'h080, LC_LRTY = 11'h100, LC_LBAD = 11'h180, LC_LAU = 11'h280, LC_LXU = 11'h300, LC_LUP = 11'h400;
@@ -3496,7 +3497,7 @@ module usb3_dev_pipe #(
               // Delay being the time since its last symbol was received; marked delayed when it spent more than the fastest ITP of this port plus 8 ns (tPropagationDelayJitterLimit, 10.9.4.4.1).
               // Fault 100: the fields go on unchanged (U3-H5).
               itp_pend = 0;
-              itp_wc = ((tb_ps[31:0] - itp_p_rxc) / 2000) + HUB_PHY_CYC;   // the PIPE receive and transmit paths of the ports add a fixed latency between the line and the registers here (calibrated against the line measurement of U3-H5)
+              itp_wc = ((tb_ps[31:0] - itp_p_rxc) / 2000) + (g2 ? HUB_PHY_CYC_G2 : HUB_PHY_CYC);   // the PIPE receive and transmit paths of the ports add a fixed latency between the line and the registers here (calibrated against the line measurement of U3-H5; a Gen 2 port: the 9.9 ns the line shows with the ITP regenerated at once)
               if (dbg) $display("DBG %m itp wc=%0d min=%0d", itp_wc, itp_min_c);
               if (itp_wc < itp_min_c) itp_min_c = itp_wc;
               itp_d = itp_p_ts[26:14] + ldm_u + (itp_wc / 4) - WHUB_UNITS - itp_p_corr;

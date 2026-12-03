@@ -121,6 +121,20 @@ pub fn port_reset(hot: bool, back: bool) -> Vec<&'static str> {
     ids(&mut h)
 }
 
+/// TD 10.14: SetPortFeature(PORT_RESET) of port 1 that was never powered, then a GetPortStatus whose change bits are `change` (a hub that does nothing reports 0).
+pub fn reset_unpowered(change: u16) -> Vec<&'static str> {
+    let mut h = HubChecker::new(cfg());
+    let ctl = dp(0, 8);
+    h.up_event(&hp(0, 1_000_000, ctl));
+    h.up_event(&dpp(0, 1_040_000, &[0x23, 3, 4, 0, 1, 0, 0, 0], true, false));
+    h.up_event(&hp(0, 2_000_000, ctl));
+    h.up_event(&dpp(0, 2_040_000, &[0xa3, 0, 0, 0, 1, 0, 4, 0], true, false));
+    h.up_event(&hp(1, 3_000_000, dp(0, 4)));
+    let c = change.to_le_bytes();
+    h.up_event(&dpp(1, 3_040_000, &[0x03, 0x02, c[0], c[1]], true, false));
+    ids(&mut h)
+}
+
 /// SetPortFeature(`feature`, port 1, timeout `to`) on the control pipe of the hub: the setup packet ends at 1_140_000 ps.
 pub fn set_feature(h: &mut HubChecker, feature: u8, to: u8) {
     let ctl = dp(0, 8);

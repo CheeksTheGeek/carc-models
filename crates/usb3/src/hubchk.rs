@@ -163,6 +163,8 @@ struct Port {
     lfps: Vec<(u64, u64)>,
     /// SetPortFeature(PORT_POWER) was seen: a PORT_RESET of a port that is not powered does nothing (10.16.2.10, Hub Compliance Tests TD 10.14).
     powered: bool,
+    /// A PORT_RESET / BH_PORT_RESET was sent to the port while it was not powered: a status of it reporting the reset's change bit is wrong (TD 10.14).
+    reset_unpowered: Option<bool>,
 }
 
 /// The hub chapter checker of one hub.
@@ -442,6 +444,7 @@ impl HubChecker {
                         let port = usize::from(wi as u8).wrapping_sub(1);
                         if bm == 0x23 && req == 3 && wv == 8 && port < self.cfg.nports {
                             self.ports[port].powered = true;
+                            self.ports[port].reset_unpowered = None;
                         } else if bm == 0x23 && req == 1 && wv == 8 && port < self.cfg.nports {
                             self.ports[port].powered = false;
                         } else if bm == 0x23 && req == 3 && (wv == 4 || wv == 28) && port < self.cfg.nports && self.ports[port].powered {
@@ -451,6 +454,8 @@ impl HubChecker {
                             p.reset_bh = wv == 28;
                             p.reset_started = false;
                             p.reset_done = false;
+                        } else if bm == 0x23 && req == 3 && (wv == 4 || wv == 28) && port < self.cfg.nports {
+                            self.ports[port].reset_unpowered = Some(wv == 28);
                         } else if bm == 0xa3 && req == 0 && port < self.cfg.nports {
                             self.status_port = Some(port);
                         } else if bm == 0x23 && req == 1 && port < self.cfg.nports && matches!(wv, 16 | 20 | 25 | 29) {
@@ -517,6 +522,12 @@ impl HubChecker {
                     if let Some(p) = self.status_port.take() {
                         let change = u16::from_le_bytes([data[2], data[3]]);
                         self.ports[p].change_seen = change;
+                        if let Some(bh) = self.ports[p].reset_unpowered {
+                            let (bit, name) = if bh { (5, "C_BH_PORT_RESET") } else { (4, "C_PORT_RESET") };
+                            if change & (1 << bit) != 0 {
+                                self.flag(Rule::PortReset, *t0, format!("{name} is reported for port {}, which was reset while it was not powered (the request does nothing, 10.16.2.10)", p + 1));
+                            }
+                        }
                         let (bit, name, kind) = if self.ports[p].reset_bh { (5, "C_BH_PORT_RESET", "Warm Reset since SetPortFeature(BH_PORT_RESET)") } else { (4, "C_PORT_RESET", "Hot Reset since SetPortFeature(PORT_RESET)") };
                         if change & (1 << bit) != 0 && self.ports[p].reset_req.is_some() && !self.ports[p].reset_done {
                             self.flag(Rule::PortReset, *t0, format!("{name} is reported for port {} while its link has not completed a {kind}", p + 1));

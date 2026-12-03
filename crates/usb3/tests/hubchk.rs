@@ -74,6 +74,12 @@ fn a_port_reset_that_reset_the_link_before_c_port_reset_is_clean() {
 }
 
 #[test]
+fn a_port_reset_of_an_unpowered_port_does_nothing_and_a_change_bit_for_it_is_u3_h7() {
+    assert_eq!(reset_unpowered(0), Vec::<&str>::new());
+    assert_eq!(reset_unpowered(0x10), vec!["U3-H7"]);
+}
+
+#[test]
 fn c_port_reset_while_the_hot_reset_is_still_going_is_u3_h7() {
     assert_eq!(port_reset(true, false), vec!["U3-H7"]);
 }
